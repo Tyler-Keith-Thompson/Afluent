@@ -68,15 +68,15 @@ jobs:
       - name: Generate the combined documentation
         run: |
           bazel build //:docs
-          cp -RL bazel-bin/docs ./docs
-          chmod -R u+w ./docs
+          cp -RL bazel-bin/docs ./_site
+          chmod -R u+w ./_site
       - name: Redirect the per-module addresses
         # Each module's documentation was once a site of its own, at /Afluent/<Module>/documentation/
         # <module>/. Every page of the combined site gets a page at its old address that redirects
         # to it, so links into those sites keep working.
-        run: scripts/docs_redirects.sh docs Afluent AfluentTesting
+        run: scripts/docs_redirects.sh _site Afluent AfluentTesting
       - name: Deploy
         uses: peaceiris/actions-gh-pages@v4.1.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./docs
+          publish_dir: ./_site

@@ -134,6 +134,27 @@ struct ExponentialBackoffScheduleTests {
     }
 
     @available(macOS 13.0, iOS 16.0, watchOS 9.0, tvOS 16.0, *)
+    @Test(
+        "With no growth, a delay just under the cap waits itself, though their ratio rounds to 1")
+    func noGrowthJustUnderTheCap() throws {
+        let initialDelay: Duration = .seconds(Int64.max - 1)
+        let cap: Duration = .seconds(Int64.max)
+        let constant = try ExponentialBackoffSchedule(
+            initialDelay: initialDelay, multiplier: 1, maxDelay: cap)
+        let doubling = try ExponentialBackoffSchedule(
+            initialDelay: initialDelay, multiplier: 2, maxDelay: cap)
+        let expected = initialDelay
+        let retries: [UInt] = [0, 1, .max]
+        let expectedConstant = retries.map { _ in expected }
+
+        let actualConstant = retries.map { constant.delay(forRetry: $0) }
+        let actualFirstDoubling = doubling.delay(forRetry: 0)
+
+        #expect(actualConstant == expectedConstant)
+        #expect(actualFirstDoubling == expected)
+    }
+
+    @available(macOS 13.0, iOS 16.0, watchOS 9.0, tvOS 16.0, *)
     @Test("A negative initial delay throws negativeInitialDelay")
     func negativeInitialDelayThrows() {
         let expected = ExponentialBackoffSchedule.InvalidArgument.negativeInitialDelay

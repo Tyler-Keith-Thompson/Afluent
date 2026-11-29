@@ -85,12 +85,14 @@ public struct ExponentialBackoffSchedule: Sendable, Hashable {
     /// - Complexity: O(1).
     public func delay(forRetry retry: UInt) -> Duration {
         guard initialDelay > .zero, initialDelay < maxDelay else { return min(initialDelay, maxDelay) }
+        let growth = pow(multiplier, Double(retry))
+        // No growth (the first retry, or a multiplier of 1) is the initial delay exactly. Checked
+        // before the ratio below, which rounds to 1 for two long, close delays, and before a
+        // product, which goes through `Double` and rounds a delay longer than 2⁵³ attoseconds.
+        guard growth > 1 else { return initialDelay }
         // Comparing the growth with the room left, rather than multiplying first, keeps a product
         // past `Duration`'s range from ever being formed; an infinite power counts as past it.
-        let growth = pow(multiplier, Double(retry))
         guard growth < maxDelay / initialDelay else { return maxDelay }
-        // A product with 1 would go through `Double` and round a delay longer than 2⁵³ attoseconds.
-        guard growth > 1 else { return initialDelay }
         // `min` absorbs the rounding of a product that lands a hair past `maxDelay`.
         return min(initialDelay * growth, maxDelay)
     }

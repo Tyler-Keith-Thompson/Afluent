@@ -221,12 +221,12 @@ public actor ExponentialBackoffStrategy<Clock: _Concurrency.Clock>: BackoffStrat
     enum Schedule: Sendable {
         /// The nth attempt waits `durationUnit(base^n)`.
         case powers(base: UInt)
-        /// The attempts wait `initial`, `initial × multiplier`, …; `next` is the coming wait, kept
-        /// so that each one grows from the last without computing a power that could overflow.
-        case geometric(initial: Clock.Duration, multiplier: Double, next: Clock.Duration)
+        /// The attempts wait what the schedule gives for each retry. Only the initializer
+        /// constrained to `Clock.Duration == Duration` makes this case.
+        case geometric(ExponentialBackoffSchedule)
     }
 
-    var schedule: Schedule
+    let schedule: Schedule
     // A `UInt`, like `maxCount`: it only grows while below `maxCount`, so `+= 1` can't overflow, and the
     // count saturates at `UInt.max` when `maxCount` is `UInt.max` (no limit) rather than trapping.
     var count: UInt = 1
@@ -305,7 +305,8 @@ public actor ExponentialBackoffStrategy<Clock: _Concurrency.Clock>: BackoffStrat
     )
     where Clock.Duration == Duration {
         self.schedule = .geometric(
-            initial: initialDelay, multiplier: multiplier, next: initialDelay)
+            ExponentialBackoffSchedule(
+                unchecked: initialDelay, multiplier: multiplier, maxDelay: maxDelay))
         self.maxCount = maxCount
         self.maxDelay = maxDelay
         self.jitter = jitter
@@ -330,9 +331,6 @@ public actor ExponentialBackoffStrategy<Clock: _Concurrency.Clock>: BackoffStrat
     /// wait.
     public func reset() {
         count = 1
-        if case .geometric(let initial, let multiplier, _) = schedule {
-            schedule = .geometric(initial: initial, multiplier: multiplier, next: initial)
-        }
         jitter.reset()
     }
 
@@ -345,9 +343,11 @@ public actor ExponentialBackoffStrategy<Clock: _Concurrency.Clock>: BackoffStrat
     public func backoff<T: BinaryInteger>(clock: Clock, durationUnit: ClockDurationUnit<Clock, T>)
         async throws -> Bool
     {
-        if case .geometric(let initial, let multiplier, _) = schedule {
-            guard initial >= .zero else { throw NegativeInitialDelay() }
-            guard multiplier.isFinite, multiplier >= 1 else { throw InvalidMultiplier() }
+        if case .geometric(let schedule) = schedule {
+            guard schedule.initialDelay >= .zero else { throw NegativeInitialDelay() }
+            guard schedule.multiplier.isFinite, schedule.multiplier >= 1 else {
+                throw InvalidMultiplier()
+            }
         }
         guard maxCount == .max || count < maxCount else { return false }
         let delay: Clock.Duration
@@ -355,11 +355,10 @@ public actor ExponentialBackoffStrategy<Clock: _Concurrency.Clock>: BackoffStrat
             case .powers(let base):
                 // Past what `T` holds, the delay is already beyond any cap.
                 delay = T(exactly: pow(Double(base), Double(count))).map(durationUnit) ?? maxDelay
-            case .geometric(let initial, let multiplier, let next):
-                delay = next
-                schedule = .geometric(
-                    initial: initial, multiplier: multiplier,
-                    next: next.multiplied(by: multiplier, upTo: maxDelay))
+            case .geometric(let schedule):
+                // Only the initializer constrained to `Clock.Duration == Duration` makes this
+                // case, so the cast always succeeds.
+                delay = schedule.delay(forRetry: count - 1) as! Clock.Duration
         }
         // Spent before the sleep, so a reset() during it isn't undone when the sleep ends.
         if count < .max { count += 1 }
@@ -368,17 +367,3 @@ public actor ExponentialBackoffStrategy<Clock: _Concurrency.Clock>: BackoffStrat
     }
 }
 
-@available(macOS 13.0, iOS 16.0, watchOS 9.0, tvOS 16.0, *)
-extension DurationProtocol {
-    /// This delay times `multiplier`, or `limit` once the product would reach it. A delay that is
-    /// zero, or already at or past `limit`, stays as it is, so the product never overflows.
-    fileprivate func multiplied(by multiplier: Double, upTo limit: Self) -> Self {
-        guard self > .zero, self < limit else { return self }
-        guard limit / self > multiplier else { return limit }
-        // `DurationProtocol` can't be multiplied by a `Double`; `Duration` can. Only
-        // `ExponentialBackoffStrategy.Schedule.geometric` calls this, and only the initializer
-        // constrained to `Clock.Duration == Duration` makes that schedule, so both casts succeed.
-        // `min` absorbs the rounding of a product that lands a hair past `limit`.
-        return min((self as! Duration) * multiplier as! Self, limit)
-    }
-}

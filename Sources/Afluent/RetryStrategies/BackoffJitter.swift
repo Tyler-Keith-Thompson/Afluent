@@ -103,17 +103,28 @@ public struct BackoffJitter: Sendable {
 
     /// The wait to use in place of `delay`.
     ///
+    /// The operators that take a jitter call this for each wait; call it yourself to jitter a wait
+    /// you computed, such as one from ``ExponentialBackoffSchedule/delay(forRetry:)``. Each call
+    /// draws once from the jitter's generator, and decorrelated jitter remembers the wait it
+    /// returned, so calls through copies of one jitter value affect each other.
+    ///
+    /// ```swift
+    /// let jitter = BackoffJitter.full(using: Xoshiro256StarStar(seed: 42))
+    /// let wait = jitter.jittered(Duration.seconds(8))  // somewhere in 0 ..< 8 seconds
+    /// ```
+    ///
     /// Full and equal jitter never exceed `delay`. Decorrelated jitter waits `delay` the first time,
     /// then from `delay` up to three times its last wait, never more than `limit`, or than three
     /// times `delay` when `limit` is `nil`. A `delay` of zero or less is returned unchanged.
     ///
     /// - Parameters:
     ///   - delay: The nominal wait.
-    ///   - limit: The longest wait decorrelated jitter may produce, at least `delay`; `nil` for
-    ///     three times `delay`, which is never formed unless the wait is that long.
+    ///   - limit: The longest wait decorrelated jitter may produce, at least `delay`; `nil`, the
+    ///     default, for three times `delay`, which is never formed unless the wait is that long.
+    ///     Full and equal jitter ignore it.
     /// - Returns: The jittered wait.
     /// - Complexity: O(1): one draw from the generator and at most 32 halvings of `delay`.
-    func jittered<D: DurationProtocol>(_ delay: D, upTo limit: D?) -> D {
+    public func jittered<D: DurationProtocol>(_ delay: D, upTo limit: D? = nil) -> D {
         guard let kind, let state, delay > .zero else { return delay }
         return state.withCriticalRegion { state -> D in
             let draw = state.generator.next()
@@ -147,7 +158,9 @@ public struct BackoffJitter: Sendable {
     }
 
     /// Forgets the previous wait, so the next decorrelated wait starts from the nominal one.
-    func reset() {
+    ///
+    /// Full and equal jitter have no previous wait, so this changes nothing for them.
+    public func reset() {
         state?.withCriticalRegion { $0.previous = nil }
     }
 

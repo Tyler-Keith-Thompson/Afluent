@@ -39,9 +39,10 @@
         private let listener: Int32
         private let replies: [String: Reply]
         private let requestsContinuation: AsyncStream<String>.Continuation
-        // Connections answered `.hold`, closed by `stop()`. Behind a lock: the accept thread adds
-        // to them while a test calls `stop()`.
-        private let held = CriticalState<[Int32]>([])
+        // Connections answered `.hold`, closed by `stop()`, and whether it has run, so a hold that
+        // arrives after it is closed at once. Behind a lock: the accept thread adds to them while a
+        // test calls `stop()`.
+        private let held = CriticalState<(connections: [Int32], stopped: Bool)>(([], false))
 
         /// Starts a server that answers each path in `replies`, and any other with 404.
         init(_ replies: [String: Reply]) throws {
@@ -79,7 +80,11 @@
         func stop() {
             shutdown(listener, Int32(SHUT_RDWR))
             close(listener)
-            for connection in held.withCriticalRegion({ $0 }) {
+            let connections = held.withCriticalRegion { held in
+                held.stopped = true
+                return held.connections
+            }
+            for connection in connections {
                 shutdown(connection, Int32(SHUT_RDWR))
                 close(connection)
             }
@@ -99,7 +104,6 @@
                 close(connection)
                 return
             }
-            requestsContinuation.yield(path)
             let response: String
             switch replies[path] {
                 case .ok(let body):
@@ -107,11 +111,19 @@
                 case .redirect(let location):
                     response = "HTTP/1.1 302 Found\r\nLocation: \(url(location).absoluteString)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 case .hold:
-                    held.withCriticalRegion { $0.append(connection) }
+                    // Held before the request is announced, so a `stop()` the announcement
+                    // prompts always finds it.
+                    let stopped = held.withCriticalRegion { held in
+                        if !held.stopped { held.connections.append(connection) }
+                        return held.stopped
+                    }
+                    if stopped { close(connection) }
+                    requestsContinuation.yield(path)
                     return
                 case nil:
                     response = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             }
+            requestsContinuation.yield(path)
             let bytes = Array(response.utf8)
             _ = bytes.withUnsafeBytes { send(connection, $0.baseAddress, $0.count, 0) }
             shutdown(connection, Int32(SHUT_RDWR))

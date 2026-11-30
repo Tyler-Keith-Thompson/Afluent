@@ -22,5 +22,16 @@
             _ = URLSession.shared.deferredDataTask(from: url)
             _ = URLSession.shared.deferredDataTask(for: URLRequest(url: url))
         }
+
+        /// A delegate that answers nothing: only its existence is under test.
+        final class SilentDelegate: NSObject, URLSessionTaskDelegate, Sendable {}
+
+        @Test("The delegate-taking deferredDataTask(from:delegate:) and deferredDataTask(for:delegate:) exist wherever URLSession does, and make no request until executed")
+        func delegateTakingDeferredDataTasksExist() throws {
+            let url = try #require(URL(string: "https://example.com"))
+
+            _ = URLSession.shared.deferredDataTask(from: url, delegate: SilentDelegate())
+            _ = URLSession.shared.deferredDataTask(for: URLRequest(url: url), delegate: SilentDelegate())
+        }
     }
 #endif

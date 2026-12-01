@@ -7,12 +7,25 @@
 
 import Foundation
 
+/// An encoder that turns a whole `Encodable` value into its encoded form, such as `Data`.
+///
+/// `JSONEncoder` and `PropertyListEncoder` conform. A file that imports both Afluent and Combine
+/// sees two protocols named `TopLevelEncoder`; spell this one `Afluent.TopLevelEncoder` there.
 public protocol TopLevelEncoder<Output> {
+    /// The encoded form the encoder writes, such as `Data`.
     associatedtype Output
+
+    /// Encodes a value.
+    ///
+    /// - Parameter value: The value to encode.
+    /// - Returns: The encoded value.
+    /// - Throws: Whatever error the encoder throws when it can't encode `value`.
     func encode<T: Encodable>(_ value: T) throws -> Output
 }
 
 extension JSONEncoder: TopLevelEncoder {}
+
+extension PropertyListEncoder: TopLevelEncoder {}
 
 extension Workers {
     struct Encode<Upstream: AsynchronousUnitOfWork, Encoder: TopLevelEncoder, Success: Sendable>:
@@ -52,6 +65,8 @@ extension AsynchronousUnitOfWork {
     /// - Parameter encoder: The encoder to use for encoding the successful output value.
     /// - Returns: An `AsynchronousUnitOfWork` emitting the encoded value as output of type `E.Output`.
     /// - Note: The returned unit of work will fail if the encoding process throws an error.
+    /// - Note: Where Combine is also imported, write the encoder's protocol as
+    ///   `Afluent.TopLevelEncoder`.
     public func encode<E: TopLevelEncoder>(encoder: E) -> some AsynchronousUnitOfWork<E.Output>
     where Success: Encodable, E.Output: Sendable {
         Workers.Encode(upstream: self, encoder: encoder)

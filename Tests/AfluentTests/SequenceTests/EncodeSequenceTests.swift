@@ -25,4 +25,20 @@ struct EncodeSequenceTests {
 
         try #expect(JSONDecoder().decode(MyType.self, from: #require(res)).val == random)
     }
+
+    @Test("An async sequence encodes to property-list Data with a PropertyListEncoder")
+    func encodingAPropertyList() async throws {
+        struct MyType: Codable {
+            let val: String
+        }
+        let expected = UUID().uuidString
+
+        let actual = try await DeferredTask { MyType(val: expected) }
+            .toAsyncSequence()
+            .encode(encoder: PropertyListEncoder())
+            .first()
+
+        let decoded = try PropertyListDecoder().decode(MyType.self, from: #require(actual))
+        #expect(decoded.val == expected)
+    }
 }

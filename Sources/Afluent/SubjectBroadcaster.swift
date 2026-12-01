@@ -9,7 +9,20 @@
 /// still sees every value in order. A value sent with no subscribers is dropped. When the broadcaster tracks a
 /// current value, a new subscriber's buffer starts with that value, set in the same critical region that registers
 /// it, so the subscriber sees exactly the current value followed by later sends.
+///
+/// No continuation is resumed while the broadcaster's lock is held. A waiting task's cancellation handler runs under
+/// that task's own lock and takes the broadcaster's, and resuming a continuation takes the task's lock, so a resume
+/// inside the critical region could deadlock against a concurrent cancellation. Critical regions return the
+/// `Resumption`s they settle, and the caller resumes them once the region ends.
 final class SubjectBroadcaster<Element: Sendable>: Sendable {
+    /// A waiting continuation and the result it is owed, resumed after the lock is released.
+    fileprivate struct Resumption: Sendable {
+        let continuation: UnsafeContinuation<Result<Element?, any Error>, Never>
+        let result: Result<Element?, any Error>
+
+        func resume() { continuation.resume(returning: result) }
+    }
+
     fileprivate struct Subscriber: Sendable {
         var buffer = FIFOQueue<Element>()
         var terminal: Result<Element?, any Error>?
@@ -18,19 +31,22 @@ final class SubjectBroadcaster<Element: Sendable>: Sendable {
         /// handler resumes only its own wait; `nil` for an iterator's wait.
         var waitToken: Int?
 
-        mutating func drain() {
-            guard let continuation else { return }
+        /// Hands the waiting continuation its next value or the end, if either is ready, for the caller to resume
+        /// after the lock is released.
+        mutating func drain() -> Resumption? {
+            guard let continuation else { return nil }
             if let element = buffer.popFirst() {
                 self.continuation = nil
                 waitToken = nil
-                continuation.resume(returning: .success(element))
+                return Resumption(continuation: continuation, result: .success(element))
             } else if let terminal {
                 self.continuation = nil
                 waitToken = nil
                 // A failure is delivered once; afterwards the subscriber is simply finished.
                 self.terminal = .success(nil)
-                continuation.resume(returning: terminal)
+                return Resumption(continuation: continuation, result: terminal)
             }
+            return nil
         }
     }
 
@@ -42,13 +58,16 @@ final class SubjectBroadcaster<Element: Sendable>: Sendable {
         /// `nil` when the broadcaster does not track a current value (`PassthroughSubject`).
         var current: Element?
 
-        mutating func emit(_ update: (inout Subscriber) -> Void) {
+        /// Applies `update` to every subscriber and returns the waits it settled, to resume after the lock.
+        mutating func emit(_ update: (inout Subscriber) -> Void) -> [Resumption] {
+            var resumptions = [Resumption]()
             // Iterate a snapshot: a live `keys` view keeps the dictionary storage shared, so the first mutation
             // would copy the dictionary and then every subscriber's buffer on append.
             for id in Array(subscribers.keys) {
                 update(&subscribers[id]!)
-                subscribers[id]!.drain()
+                if let resumption = subscribers[id]!.drain() { resumptions.append(resumption) }
             }
+            return resumptions
         }
     }
 
@@ -74,29 +93,32 @@ final class SubjectBroadcaster<Element: Sendable>: Sendable {
 
     /// Updates the current value (if tracked) and sends it to every subscriber. Does nothing once finished.
     func send(_ element: Element) {
-        state.withCriticalRegion { state in
-            guard state.finishedResult == nil else { return }
+        let resumptions = state.withCriticalRegion { state -> [Resumption] in
+            guard state.finishedResult == nil else { return [] }
             if state.current != nil { state.current = element }
-            state.emit { $0.buffer.append(element) }
+            return state.emit { $0.buffer.append(element) }
         }
+        for resumption in resumptions { resumption.resume() }
     }
 
     /// Updates the current value even after completion, and sends it to subscribers if not yet finished.
     func setCurrent(_ element: Element) {
-        state.withCriticalRegion { state in
+        let resumptions = state.withCriticalRegion { state -> [Resumption] in
             state.current = element
-            guard state.finishedResult == nil else { return }
-            state.emit { $0.buffer.append(element) }
+            guard state.finishedResult == nil else { return [] }
+            return state.emit { $0.buffer.append(element) }
         }
+        for resumption in resumptions { resumption.resume() }
     }
 
     /// Finishes every subscriber after its buffered values. Later subscribers receive `result` immediately.
     func finish(_ result: Result<Element?, any Error>) {
-        state.withCriticalRegion { state in
-            guard state.finishedResult == nil else { return }
+        let resumptions = state.withCriticalRegion { state -> [Resumption] in
+            guard state.finishedResult == nil else { return [] }
             state.finishedResult = result
-            state.emit { $0.terminal = result }
+            return state.emit { $0.terminal = result }
         }
+        for resumption in resumptions { resumption.resume() }
     }
 
     final class Subscription: Sendable {
@@ -131,14 +153,14 @@ final class SubjectBroadcaster<Element: Sendable>: Sendable {
             let result = await withTaskCancellationHandler { [state] in
                 await withUnsafeContinuation {
                     (continuation: UnsafeContinuation<Result<Element?, any Error>, Never>) in
-                    state.withCriticalRegion { state in
+                    let resumption = state.withCriticalRegion { state -> Resumption? in
                         guard state.subscribers[id] != nil else {
-                            continuation.resume(returning: .success(nil))
-                            return
+                            return Resumption(continuation: continuation, result: .success(nil))
                         }
                         state.subscribers[id]!.continuation = continuation
-                        state.subscribers[id]!.drain()
+                        return state.subscribers[id]!.drain()
                     }
+                    resumption?.resume()
                 }
             } onCancel: { [state] in
                 let continuation = state.withCriticalRegion {
@@ -163,28 +185,28 @@ final class SubjectBroadcaster<Element: Sendable>: Sendable {
             let result = await withTaskCancellationHandler { [state] in
                 await withUnsafeContinuation {
                     (continuation: UnsafeContinuation<Result<Element?, any Error>, Never>) in
-                    state.withCriticalRegion { state in
+                    let resumption = state.withCriticalRegion { state -> Resumption? in
                         // Checked again under the lock: a cancellation handler that ran before this registration
                         // found no continuation to resume, and the task's cancelled flag is set before its handlers
                         // run, so it is seen here.
                         guard !Task.isCancelled else {
-                            continuation.resume(returning: .failure(CancellationError()))
-                            return
+                            return Resumption(continuation: continuation, result: .failure(CancellationError()))
                         }
                         guard state.subscribers[id] != nil else {
-                            continuation.resume(returning: .success(nil))
-                            return
+                            return Resumption(continuation: continuation, result: .success(nil))
                         }
                         // Another call registered since this one took its token. Replacing its continuation would
                         // leave it waiting for ever, so this call is the one turned away.
                         guard state.subscribers[id]!.continuation == nil else {
-                            continuation.resume(returning: .failure(SubjectSubscription<Element>.ConcurrentNext()))
-                            return
+                            return Resumption(
+                                continuation: continuation,
+                                result: .failure(SubjectSubscription<Element>.ConcurrentNext()))
                         }
                         state.subscribers[id]!.continuation = continuation
                         state.subscribers[id]!.waitToken = token
-                        state.subscribers[id]!.drain()
+                        return state.subscribers[id]!.drain()
                     }
+                    resumption?.resume()
                 }
             } onCancel: { [state] in
                 let continuation: UnsafeContinuation<Result<Element?, any Error>, Never>? =

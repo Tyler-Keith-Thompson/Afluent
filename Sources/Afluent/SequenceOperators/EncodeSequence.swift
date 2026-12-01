@@ -54,6 +54,9 @@ extension AsyncSequence where Self: Sendable {
     ///     print(data) // Encoded JSON data
     /// }
     /// ```
+    ///
+    /// - Note: Where Combine is also imported, write the encoder's protocol as
+    ///   `Afluent.TopLevelEncoder`.
     public func encode<E: TopLevelEncoder>(encoder: E) -> AsyncSequences.Encode<Self, E>
     where Element: Encodable {
         AsyncSequences.Encode(upstream: self, encoder: encoder)

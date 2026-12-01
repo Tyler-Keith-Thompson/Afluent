@@ -129,7 +129,7 @@ extension AsyncSequences.Throttle.AsyncIterator {
     private actor State: Sendable {
         /// Sets the next element as "finished", overwriting any currently set element.
         func setFinish() {
-            if self._nextElement.alreadySent {
+            if self._nextElement.isCompleted {
                 self._nextElement = .init()
             }
             try! self._nextElement.send(.finished)
@@ -137,7 +137,7 @@ extension AsyncSequences.Throttle.AsyncIterator {
 
         /// When an error occurs, sets the next element as an error, overwriting any currently set element.
         func setError(_ error: Error) {
-            if self._nextElement.alreadySent {
+            if self._nextElement.isCompleted {
                 self._nextElement = .init()
             }
             try! self._nextElement.send(.error(error))
@@ -147,9 +147,9 @@ extension AsyncSequences.Throttle.AsyncIterator {
         /// If using latest, this element will be set for staging.
         /// If _not_ using latest, the element will be set if no other element is already set.
         func setNext(element: Element, useLatest: Bool) {
-            let alreadySent = self._nextElement.alreadySent
-            if useLatest || alreadySent == false {
-                if alreadySent {
+            let isCompleted = self._nextElement.isCompleted
+            if useLatest || isCompleted == false {
+                if isCompleted {
                     self._nextElement = .init()
                 }
                 try! self._nextElement.send(.emitted(element))

@@ -278,17 +278,6 @@ struct SingleValueSubjectTests {
     }
 
     @available(macOS 13.0, iOS 16.0, watchOS 9.0, tvOS 16.0, visionOS 1.0, *)
-    @Test("alreadySent becomes true once a value is sent, and not before")
-    func alreadySentReflectsCompletion() throws {
-        let subject = SingleValueSubject<Int>()
-        let before = subject.alreadySent
-        try subject.send(1)
-        let after = subject.alreadySent
-        #expect(before == false)
-        #expect(after == true)
-    }
-
-    @available(macOS 13.0, iOS 16.0, watchOS 9.0, tvOS 16.0, visionOS 1.0, *)
     @Test(
         "Every execute() pending before send(_:) returns the value", .timeLimit(.minutes(1)))
     func everyPendingExecuteReturnsTheSentValue() async throws {

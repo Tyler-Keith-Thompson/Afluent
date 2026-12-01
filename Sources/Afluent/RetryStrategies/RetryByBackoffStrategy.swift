@@ -86,17 +86,22 @@ public actor RetryByBackoffStrategy<Strategy: BackoffStrategy>: RetryStrategy {
         self.init(strategy, clock: clock, durationUnit: Duration.seconds)
     }
 
-    /// Waits out the backoff strategy's next delay and reports whether to retry.
+    /// Waits out the backoff strategy's next delay, then calls `beforeRetry` if the strategy retries.
     ///
     /// - Parameters:
     ///   - err: The error that occurred during the operation.
-    ///   - beforeRetry: A closure for work before a retry; this strategy doesn't call it.
+    ///   - beforeRetry: A closure called with `err` after the wait, before a retry. It isn't called
+    ///     when the strategy stops retrying.
     /// - Returns: The backoff strategy's answer: `true` to retry, `false` to stop.
-    /// - Throws: Any error the backoff strategy throws.
+    /// - Throws: Any error the backoff strategy or `beforeRetry` throws.
     public func handle(error err: Error, beforeRetry: @Sendable (Error) async throws -> Void)
         async throws -> Bool
     {
-        try await strategy.backoff(clock: clock, durationUnit: durationUnit)
+        guard try await strategy.backoff(clock: clock, durationUnit: durationUnit) else {
+            return false
+        }
+        try await beforeRetry(err)
+        return true
     }
 }
 

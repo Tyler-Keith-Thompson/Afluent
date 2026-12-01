@@ -93,6 +93,11 @@ extension AsynchronousUnitOfWork {
     ///   until its deadline, even when other work is ready, and cancelling it doesn't end it sooner. So the
     ///   timeout waits out its whole duration and can fire before work that would finish sooner has run. A
     ///   test clock is unaffected.
+    ///
+    /// - Note: On an existential `any AsynchronousUnitOfWork<Success>`, the result is an existential
+    ///   too, which can't be returned from `flatMap` or passed to anything that takes a concrete unit
+    ///   of work. Call ``AsynchronousUnitOfWork/eraseToAnyUnitOfWork()`` first, or wrap the work in
+    ///   `DeferredTask { try await work.execute() }`.
     @available(macOS 13.0, iOS 16.0, watchOS 9.0, tvOS 16.0, visionOS 1.0, *)
     public func timeout(_ duration: Duration, customError: Error? = nil)
         -> some AsynchronousUnitOfWork<Success>
@@ -123,6 +128,11 @@ extension AsynchronousUnitOfWork {
     ///   until its deadline, even when other work is ready, and cancelling it doesn't end it sooner. So the
     ///   timeout waits out its whole duration and can fire before work that would finish sooner has run. A
     ///   test clock is unaffected.
+    ///
+    /// - Note: On an existential `any AsynchronousUnitOfWork<Success>`, the result is an existential
+    ///   too, which can't be returned from `flatMap` or passed to anything that takes a concrete unit
+    ///   of work. Call ``AsynchronousUnitOfWork/eraseToAnyUnitOfWork()`` first, or wrap the work in
+    ///   `DeferredTask { try await work.execute() }`.
     @available(macOS 13.0, iOS 16.0, watchOS 9.0, tvOS 16.0, visionOS 1.0, *)
     public func timeout<C: Clock>(
         _ duration: C.Duration, clock: C, tolerance: C.Duration? = nil, customError: Error? = nil

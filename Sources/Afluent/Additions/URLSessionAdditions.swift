@@ -15,6 +15,18 @@
 
     extension URLSession {
         /// Returns a deferred data task that wraps a URL session data task for a given URL.
+        ///
+        /// Each execution makes and resumes a new data task.
+        ///
+        /// - Parameter url: The URL to load.
+        /// - Returns: A unit of work giving the body and response.
+        /// - Throws: The `URLError` the data task failed with. Cancelling the task that awaits
+        ///   `execute()` while the request is in flight cancels the data task, which throws
+        ///   `URLError(.cancelled)`, not `CancellationError`. Check `Task.isCancelled` to tell a
+        ///   cancellation from a network failure. A task cancelled before the work runs throws
+        ///   `CancellationError` and makes no data task. Once cancelled, the instance stays
+        ///   cancelled: every later `execute()` on it throws `CancellationError` without sending a
+        ///   request, so build a new one per call.
         public func deferredDataTask(from url: URL) -> some AsynchronousUnitOfWork<
             (data: Data, response: URLResponse)
         > {
@@ -23,7 +35,19 @@
             }
         }
 
-        /// Returns a deferred data task that wraps a URL session data task for a given URL.
+        /// Returns a deferred data task that wraps a URL session data task for a given request.
+        ///
+        /// Each execution makes and resumes a new data task.
+        ///
+        /// - Parameter urlRequest: The request to load.
+        /// - Returns: A unit of work giving the body and response.
+        /// - Throws: The `URLError` the data task failed with. Cancelling the task that awaits
+        ///   `execute()` while the request is in flight cancels the data task, which throws
+        ///   `URLError(.cancelled)`, not `CancellationError`. Check `Task.isCancelled` to tell a
+        ///   cancellation from a network failure. A task cancelled before the work runs throws
+        ///   `CancellationError` and makes no data task. Once cancelled, the instance stays
+        ///   cancelled: every later `execute()` on it throws `CancellationError` without sending a
+        ///   request, so build a new one per call.
         public func deferredDataTask(for urlRequest: URLRequest) -> some AsynchronousUnitOfWork<
             (data: Data, response: URLResponse)
         > {
@@ -61,9 +85,13 @@
         ///   - url: The URL to load.
         ///   - delegate: The delegate of each task the unit of work makes.
         /// - Returns: A unit of work giving the body and response.
-        /// - Throws: The `URLError` the data task failed with. Cancelling the task that runs the
-        ///   work cancels the data task, which throws `URLError(.cancelled)`; a task cancelled
-        ///   before the work runs throws `CancellationError` and makes no data task.
+        /// - Throws: The `URLError` the data task failed with. Cancelling the task that awaits
+        ///   `execute()` while the request is in flight cancels the data task, which throws
+        ///   `URLError(.cancelled)`, not `CancellationError`. Check `Task.isCancelled` to tell a
+        ///   cancellation from a network failure. A task cancelled before the work runs throws
+        ///   `CancellationError` and makes no data task. Once cancelled, the instance stays
+        ///   cancelled: every later `execute()` on it throws `CancellationError` without sending a
+        ///   request, so build a new one per call.
         public func deferredDataTask(
             from url: URL, delegate: some URLSessionTaskDelegate & Sendable
         ) -> some AsynchronousUnitOfWork<(data: Data, response: URLResponse)> {
@@ -100,9 +128,13 @@
         ///   - urlRequest: The request to load.
         ///   - delegate: The delegate of each task the unit of work makes.
         /// - Returns: A unit of work giving the body and response.
-        /// - Throws: The `URLError` the data task failed with. Cancelling the task that runs the
-        ///   work cancels the data task, which throws `URLError(.cancelled)`; a task cancelled
-        ///   before the work runs throws `CancellationError` and makes no data task.
+        /// - Throws: The `URLError` the data task failed with. Cancelling the task that awaits
+        ///   `execute()` while the request is in flight cancels the data task, which throws
+        ///   `URLError(.cancelled)`, not `CancellationError`. Check `Task.isCancelled` to tell a
+        ///   cancellation from a network failure. A task cancelled before the work runs throws
+        ///   `CancellationError` and makes no data task. Once cancelled, the instance stays
+        ///   cancelled: every later `execute()` on it throws `CancellationError` without sending a
+        ///   request, so build a new one per call.
         public func deferredDataTask(
             for urlRequest: URLRequest, delegate: some URLSessionTaskDelegate & Sendable
         ) -> some AsynchronousUnitOfWork<(data: Data, response: URLResponse)> {

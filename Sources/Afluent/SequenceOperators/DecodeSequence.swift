@@ -56,6 +56,8 @@ extension AsyncSequence where Self: Sendable {
     ///     print(person.name) // Prints: Alice
     /// }
     /// ```
+    ///
+    /// - Note: Where Combine is also imported, write the decoder's protocol as `Afluent.TopLevelDecoder`.
     public func decode<T: Decodable, D: TopLevelDecoder>(type _: T.Type, decoder: D)
         -> AsyncSequences.Decode<Self, D, T> where Element == D.Input
     {

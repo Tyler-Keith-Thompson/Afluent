@@ -7,12 +7,27 @@
 
 import Foundation
 
+/// A decoder that turns a whole encoded value, such as `Data`, into a `Decodable` type.
+///
+/// `JSONDecoder` and `PropertyListDecoder` conform. A file that imports both Afluent and Combine
+/// sees two protocols named `TopLevelDecoder`; spell this one `Afluent.TopLevelDecoder` there.
 public protocol TopLevelDecoder<Input> {
+    /// The encoded form the decoder reads, such as `Data`.
     associatedtype Input
+
+    /// Decodes a value of the given type from `from`.
+    ///
+    /// - Parameters:
+    ///   - type: The type to decode.
+    ///   - from: The encoded value.
+    /// - Returns: The decoded value.
+    /// - Throws: Whatever error the decoder throws when `from` is not a valid encoding of `type`.
     func decode<T: Decodable>(_ type: T.Type, from: Self.Input) throws -> T
 }
 
 extension JSONDecoder: TopLevelDecoder {}
+
+extension PropertyListDecoder: TopLevelDecoder {}
 
 extension Workers {
     struct Decode<
@@ -70,6 +85,7 @@ extension AsynchronousUnitOfWork {
     /// - Returns: An `AsynchronousUnitOfWork` whose output is the decoded `T` type object.
     ///
     /// - Note: The generic constraint `Success == D.Input` ensures that the upstream unit of work emits a compatible type for the decoder.
+    /// - Note: Where Combine is also imported, write the decoder's protocol as `Afluent.TopLevelDecoder`.
     public func decode<T: Decodable & Sendable, D: TopLevelDecoder>(type _: T.Type, decoder: D)
         -> some AsynchronousUnitOfWork<T> where Success == D.Input
     {

@@ -39,10 +39,18 @@
         private let listener: Int32
         private let replies: [String: Reply]
         private let requestsContinuation: AsyncStream<String>.Continuation
-        // Connections answered `.hold`, closed by `stop()`, and whether it has run, so a hold that
-        // arrives after it is closed at once. Behind a lock: the accept thread adds to them while a
-        // test calls `stop()`.
-        private let held = CriticalState<(connections: [Int32], stopped: Bool)>(([], false))
+        // Connections answered `.hold`, closed by `stop()`; whether `stop()` has run, so a hold that
+        // arrives after it is closed at once; and whether the accept thread has finished. Behind a
+        // lock: the accept thread reads and adds to them while a test calls `stop()`.
+        //
+        // The accept thread closes the listener itself, never `stop()`, unless the thread has
+        // already finished. Closing it from `stop()` while the thread was between two `accept`
+        // calls let the next socket the process opened (often the next test's listener) reuse the
+        // descriptor, and the stale thread then answered that server's requests from this one's
+        // replies: a 404 for a redirect, a redirect never asked about, a held request never
+        // announced.
+        private let held = CriticalState<(connections: [Int32], stopped: Bool, acceptorDone: Bool)>(
+            ([], false, false))
 
         /// Starts a server that answers each path in `replies`, and any other with 404.
         init(_ replies: [String: Reply]) throws {
@@ -76,12 +84,22 @@
             URL(string: "http://127.0.0.1:\(port)\(path)")!
         }
 
-        /// Closes the listening socket and every held connection.
+        /// Stops accepting, so the listening socket closes, and closes every held connection.
         func stop() {
-            shutdown(listener, Int32(SHUT_RDWR))
-            close(listener)
-            let connections = held.withCriticalRegion { held in
+            let connections: [Int32] = held.withCriticalRegion { held in
+                guard !held.stopped else { return [] }
                 held.stopped = true
+                if held.acceptorDone {
+                    close(listener)
+                } else {
+                    // Under the lock, so the thread can't close the listener (and free its
+                    // descriptor for reuse) between the check above and these calls. Shutting
+                    // down wakes a blocked `accept` on Linux; on Darwin it doesn't, so a connection
+                    // of its own wakes it. Neither blocks: the kernel completes a loopback connect
+                    // into the listen backlog without the accept.
+                    shutdown(listener, Int32(SHUT_RDWR))
+                    wakeAcceptingThread()
+                }
                 return held.connections
             }
             for connection in connections {
@@ -94,9 +112,34 @@
         private func acceptConnections() {
             while true {
                 let connection = accept(listener, nil, nil)
-                guard connection >= 0 else { return }
+                let stopped = held.withCriticalRegion { held in
+                    guard held.stopped || connection < 0 else { return false }
+                    held.acceptorDone = true
+                    if held.stopped { close(listener) }
+                    return true
+                }
+                if stopped {
+                    if connection >= 0 { close(connection) }
+                    return
+                }
                 answer(connection)
             }
+        }
+
+        /// Connects to the listener and hangs up, so a thread blocked in `accept` returns.
+        private func wakeAcceptingThread() {
+            let waker = socket(AF_INET, Self.streamType, 0)
+            guard waker >= 0 else { return }
+            var address = sockaddr_in()
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_addr.s_addr = inet_addr("127.0.0.1")
+            address.sin_port = port.bigEndian
+            _ = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    connect(waker, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            close(waker)
         }
 
         private func answer(_ connection: Int32) {

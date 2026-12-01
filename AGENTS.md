@@ -23,6 +23,7 @@ scripts/modules.py               The module graph
 tools/                           Bazel rule wrappers (warnings as errors, Swift 6 mode), DocC rules;
                                  tools/bazel (BuildBuddy, sweeping stale output bases)
 docs/agents/                     How-tos for one kind of change each, linked from below
+.github/workflows/WASI.yml       SwiftPM's tests on wasm32-wasi, a job CI calls; `just wasi-test` runs them locally
 .trunk/trunk.yaml                The checks Trunk's merge queue waits for before it merges to main
 ```
 
@@ -47,7 +48,7 @@ Before a change to the graph, read its how-to in `docs/agents/`:
 - `module-graph.md`: modules, test targets, executables, external packages and mocks.
 - `resources.md`: a module's resources, a test target's fixtures.
 - `generated-sources.md`: Swift sources generated at build time.
-- `macros.md`: macros and their compiler plugins.
+- `macros.md`: macros and their compiler plugins, which a compile-failure fixture loads from its deps.
 - `plugins.md`: SwiftPM command plugins.
 - `swift-version.md`: raising the Swift floor.
 
@@ -61,7 +62,8 @@ Every shell command gets a timeout. macOS has no `timeout`; use
 | `just build` / `just test` | Build / test everything (debug) |
 | `bazel test //Tests/XTests` | One test target (`just test-one //Tests/XTests`) |
 | `just filter <pattern>` | Tests whose name matches |
-| `just wasi-test [-c release] [--targets X,Y]` | SwiftPM tests on wasm32-wasi under wasmtime: a 32-bit `Int` |
+| `<VARIABLE>=… just live-test [bazel flags]` | The live tests (`LIVE_TESTS`), which reach real services with a credential from the environment; `just test` never runs them |
+| `just wasi-test [-c release] [--targets X,Y \| --executables [A,B]]` | SwiftPM tests on wasm32-wasi under wasmtime: a 32-bit `Int`; `--executables` runs `WASI_EXECUTABLES` alone |
 | `just test-release` | `--config=release`: builds and runs only the `XPerformanceTests` targets |
 | `just spm-test`, `just verify` | SwiftPM tests; both build systems |
 | `just modules` | Regenerate build files from `scripts/modules.py` |
@@ -98,11 +100,16 @@ changing what runs on WASI, or when a test fails only there, read `docs/agents/w
 script builds and runs, and what WASI can't do (exit tests, threads, time limits, resource lookups
 in subdirectories, packages on NIOPosix). Its time-limit bullet holds Afluent's own WASI changes
 (`--serial`, the `.timeLimit` overload, the stricter failure); keep them on `just template-update`.
+An executable runs there through `WASI_EXECUTABLES` (`scripts/modules.py`), which compares its
+output and exit status. A module that can't build for WASI goes in `NON_WASI_TARGETS`, with its
+tests and dependents, rather than behind `#if` in every file. CI runs the same script, with
+`--serial`, in `.github/workflows/WASI.yml`.
 
 ## Afluent
 
-- **CI is Bazel**, cached by BuildBuddy, with one SwiftPM test job (CI.yml). Compatibility.yml
-  adds `bazel test //Platforms` on macOS: Afluent built for each Apple platform at its minimum version
+- **CI is Bazel**, cached by BuildBuddy, with one SwiftPM test job and the WASI job (CI.yml,
+  WASI.yml). Compatibility.yml adds `bazel test //Platforms` on macOS: Afluent built for each
+  Apple platform at its minimum version
   (`Platforms/BUILD.bazel`, `just platforms`; keep it in step with `PLATFORMS`). Trunk's merge
   queue waits for every job (`.trunk/trunk.yaml`); a job renamed in a workflow is renamed there.
 - **OHHTTPStubs** is Objective-C and Apple-only (`APPLE_ONLY_PACKAGES`): tests that use it sit
@@ -129,10 +136,13 @@ in subdirectories, packages on NIOPosix). Its time-limit bullet holds Afluent's 
 ## Building blocks
 
 The owner's own libraries come first under "Don't reinvent the wheel" (House rules), before
-hand-written code or a third-party package for the same job: Grafluent (graphs and their
-algorithms), GrafluentCollections (sorted and prefix-sum collections), SwiftPRNG (seeded
-randomness), DependencyInjection and Afluent (async pipelines).
-`docs/agents/building-blocks.md` says what each holds, its products and how to add one.
+hand-written code or a third-party package for the same job. Each session starts with the list of
+them, found on GitHub by a SessionStart hook (`scripts/building_blocks.py`), with each one's
+products and status; check it before writing anything general (a data structure, a client, a state
+store, an analytics or flag layer). `docs/agents/building-blocks.md` says how a library is found and
+how to depend on one.
+Every project leans on DependencyInjection and Afluent (Seams and composition) and SwiftPRNG (seeded
+tests).
 
 Their conventions carry over: value types, typed errors, tests with Swift Testing.
 
@@ -170,7 +180,7 @@ Watch for these:
 
 | Change | Run |
 |---|---|
-| Any library code | `bazel test` for every target in `bazel query 'rdeps(//Tests/..., //Sources/X)'`, then `just test-release` |
+| Any library code | `bazel test` for every target in `bazel query 'rdeps(//Tests/..., //Sources/X)'` but the live tests (`LIVE_TESTS`), then `just test-release`; `just live-test` when a live test's code changed |
 | `scripts/modules.py` | `just modules`, `just test` (which runs `//:package_swift_test`), `just spm` |
 | Integer arithmetic that could overflow, or anything platform-conditional | `just wasi-test -c release --targets XTests` (a 32-bit `Int`) |
 | `Benchmarks/`, or an API the benchmarks call | `cd Benchmarks && env -u TOOLCHAINS xcrun --toolchain default swift build -c release` |

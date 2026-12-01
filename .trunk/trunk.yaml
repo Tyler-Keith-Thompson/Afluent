@@ -7,5 +7,6 @@ merge:
   required_statuses:
     - Bazel tests
     - SwiftPM tests
+    - WASI / SwiftPM tests on WASI
     # Afluent's own (Compatibility.yml): every Apple platform.
     - Apple platforms

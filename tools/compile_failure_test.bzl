@@ -1,12 +1,20 @@
 """A test that a Swift source fails to compile, with the errors it must report.
 
 `swift_compile_failure_test` type-checks `src` against the modules of `deps` (their swiftmodules and
-clang module maps, from SwiftInfo) and, given `plugin`, with that compiler plugin loaded. It passes
+clang module maps, from SwiftInfo) with the compiler plugins those modules carry loaded, as a
+`swift_library` depending on `deps` loads them, so a fixture that depends on a module declaring a
+macro (or on an umbrella that re-exports it) expands the macro. It passes
 when the compiler fails and its output holds every string in `expected_errors`; it fails when the
 source compiles, or the output lacks one, and prints the output. Checking the text, not just the
 failure, keeps a fixture that fails for another reason (a missing module, a typo) from passing.
 With no `expected_errors` it passes only when the source compiles: a control, which shows that
-the search paths and the plugin work.
+the search paths and the plugins work.
+
+`ios_simulator_minimum_os`, when set (`"18.0"`), type-checks the fixture for the arm64 iOS
+simulator (`xcrun --sdk iphonesimulator swiftc -target arm64-apple-ios<version>-simulator`),
+against `deps` built for it with that minimum OS, so a fixture can use code under
+`#if canImport(UIKit)`: a swiftmodule built for the Mac can't be imported there. Such a test runs
+on macOS alone, so give it `target_compatible_with = ["@platforms//os:macos"]`.
 
 `copts` are compiler flags, passed after the search paths in both modes, so a fixture type-checks
 under the settings of the target it stands for (`["-default-isolation", "MainActor"]`,
@@ -22,8 +30,6 @@ BUILD.bazel leaves out of the test bundles by name and no Package.swift target h
         size = "small",
         src = "NonCodableProperty.swift",
         expected_errors = ["error: ..."],
-        plugin = "//Sources/<Plugin>",
-        plugin_module_name = "<Plugin>",
         tags = ["debug-only"],
         deps = ["//Sources/<Module>"],
     )
@@ -37,12 +43,25 @@ load("@rules_swift//swift:providers.bzl", "SwiftInfo")
 
 _SCRIPT = """#!/bin/sh
 set -u
-if command -v xcrun >/dev/null 2>&1; then
+if [ -n "%s" ]; then
+    swiftc="xcrun --sdk iphonesimulator swiftc -target arm64-apple-ios%s-simulator"
+elif command -v xcrun >/dev/null 2>&1; then
     swiftc="xcrun swiftc"
 else
     swiftc="swiftc"
 fi
 cache="${TEST_TMPDIR:-/tmp}/module-cache"
+# The clang modules' module maps and headers, linked at their paths from the execution root: a
+# generated module map names its headers relative to its own place there (bazel-out/...), which
+# the runfiles tree doesn't keep.
+root="$(mktemp -d "${TEST_TMPDIR:-/tmp}/execroot.XXXXXX")"
+while IFS='	' read -r path short_path; do
+    [ -n "$path" ] || continue
+    mkdir -p "$root/$(dirname "$path")"
+    ln -sf "$PWD/$short_path" "$root/$path"
+done <<'CLANG_FILES'
+%s
+CLANG_FILES
 # -disable-sandbox: on macOS the compiler runs a plugin in a sandbox of its own, which can't start
 # inside Bazel's.
 output="$($swiftc -typecheck -swift-version 6 -disable-sandbox -module-cache-path "$cache" %s "%s" 2>&1)"
@@ -90,34 +109,50 @@ def _swift_compile_failure_test_impl(ctx):
     modules = depset(transitive = [dep[SwiftInfo].transitive_modules for dep in ctx.attr.deps]).to_list()
     files = []
     transitive_files = []
-    arguments = []
+    clang_files = {}
+    clang_arguments = []
     directories = {}
     for module in modules:
         if module.swift and module.swift.swiftmodule:
             files.append(module.swift.swiftmodule)
             directories[module.swift.swiftmodule.short_path.rpartition("/")[0]] = None
         if module.clang:
+            # Module maps, headers and include paths are named by their paths from the execution
+            # root, which the script rebuilds under "$root" (see _SCRIPT).
             module_map = module.clang.module_map
             if module_map and hasattr(module_map, "short_path"):
                 files.append(module_map)
-                arguments += ["-Xcc", "-fmodule-map-file=" + module_map.short_path]
+                clang_files[module_map.path] = module_map.short_path
+                clang_arguments.append('-Xcc "-fmodule-map-file=$root/{}"'.format(module_map.path))
             context = module.clang.compilation_context
             if context:
                 transitive_files.append(context.headers)
+                for header in context.headers.to_list():
+                    clang_files[header.path] = header.short_path
                 for include in context.includes.to_list() + context.quote_includes.to_list() + context.system_includes.to_list():
-                    # Paths from the execution root, where an external repository's files sit
-                    # under external/; the test runs from the main repository's runfiles, beside
-                    # the others'.
-                    arguments += ["-Xcc", "-I" + ("../" + include.removeprefix("external/") if include.startswith("external/") else include)]
-    arguments = ["-I " + _quote(directory) for directory in directories] + [_quote(argument) for argument in arguments + ctx.attr.copts]
-    if ctx.attr.plugin:
-        plugin = ctx.executable.plugin
-        files.append(plugin)
-        arguments.append("-load-plugin-executable " + _quote(plugin.short_path + "#" + ctx.attr.plugin_module_name))
+                    clang_arguments.append('-Xcc "-I$root/{}"'.format(include))
+    arguments = (["-I " + _quote(directory) for directory in directories] + clang_arguments +
+                 [_quote(argument) for argument in ctx.attr.copts])
+
+    # The plugins rules_swift loads for a swift_library on these deps (swift_common.compile: those
+    # of its transitive modules), built for the host by the library that lists them, so they run
+    # here whatever platform the deps were built for. Once each, sorted, so the command is stable.
+    # The executable is all the compiler needs, which is all rules_swift gives its action as well.
+    plugins = {}
+    for module in modules:
+        if module.swift:
+            for plugin in module.swift.plugins:
+                plugins[plugin.executable.short_path] = plugin
+    for path, plugin in sorted(plugins.items()):
+        files.append(plugin.executable)
+        arguments.append("-load-plugin-executable " + _quote(path + "#" + ",".join(plugin.module_names.to_list())))
     script = ctx.actions.declare_file(ctx.label.name + ".sh")
     ctx.actions.write(
         script,
         _SCRIPT % (
+            ctx.attr.ios_simulator_minimum_os,
+            ctx.attr.ios_simulator_minimum_os,
+            "\n".join([path + "\t" + short_path for path, short_path in sorted(clang_files.items())]),
             " ".join(arguments),
             ctx.file.src.short_path,
             "".join(ctx.attr.expected_errors).replace("'", ""),
@@ -131,20 +166,38 @@ def _swift_compile_failure_test_impl(ctx):
         is_executable = True,
     )
     runfiles = ctx.runfiles(files = files + [ctx.file.src], transitive_files = depset(transitive = transitive_files))
-    if ctx.attr.plugin:
-        runfiles = runfiles.merge(ctx.attr.plugin[DefaultInfo].default_runfiles)
     return [DefaultInfo(executable = script, runfiles = runfiles)]
+
+# The simulator's platform, which a fixture type-checked for the simulator builds its deps for.
+_IOS_SIMULATOR_PLATFORM = str(Label("@build_bazel_apple_support//platforms:ios_sim_arm64"))
+
+def _deps_platform_impl(settings, attr):
+    if attr.ios_simulator_minimum_os:
+        return {
+            "//command_line_option:platforms": [_IOS_SIMULATOR_PLATFORM],
+            "//command_line_option:ios_minimum_os": attr.ios_simulator_minimum_os,
+        }
+    return {
+        "//command_line_option:platforms": settings["//command_line_option:platforms"],
+        "//command_line_option:ios_minimum_os": settings["//command_line_option:ios_minimum_os"],
+    }
+
+# Builds deps for the simulator when the fixture type-checks for it, else leaves them as they are.
+_deps_platform = transition(
+    implementation = _deps_platform_impl,
+    inputs = ["//command_line_option:platforms", "//command_line_option:ios_minimum_os"],
+    outputs = ["//command_line_option:platforms", "//command_line_option:ios_minimum_os"],
+)
 
 swift_compile_failure_test = rule(
     implementation = _swift_compile_failure_test_impl,
     doc = "Passes when `src` fails to type-check against `deps` with every one of `expected_errors` (and `error_count` errors, when set), or compiles when there are none.",
     attrs = {
         "src": attr.label(allow_single_file = [".swift"], mandatory = True),
-        "deps": attr.label_list(providers = [SwiftInfo]),
-        "plugin": attr.label(executable = True, cfg = "exec"),
-        "plugin_module_name": attr.string(doc = "The plugin's module name, which `-load-plugin-executable` pairs with it."),
+        "deps": attr.label_list(providers = [SwiftInfo], cfg = _deps_platform),
         "expected_errors": attr.string_list(doc = "Text the compiler's output must hold; none for a source that must compile."),
         "copts": attr.string_list(doc = "Compiler flags, passed after the search paths whether the source must fail or compile."),
+        "ios_simulator_minimum_os": attr.string(doc = "The iOS version to type-check for in the arm64 simulator, against `deps` built for it, or empty for the host."),
         "error_count": attr.int(doc = "How many `error:` lines the compiler's output must hold, or 0 to leave the count unchecked."),
     },
     test = True,

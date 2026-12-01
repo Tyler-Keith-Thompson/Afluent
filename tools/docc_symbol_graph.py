@@ -18,7 +18,11 @@ location, so a link that doesn't resolve would pass `--warnings-as-errors` unsee
         the module documents has no location, naming the first few. The `Mock<Protocol>` doubles
         `@Mockable` generates (under MOCKING, defined in the debug builds `//:docs` extracts from)
         are left out with their members: they are test doubles, not API, and code a macro expands
-        has no location to check.
+        has no location to check. So are the members a type only inherits from another module's
+        protocol extension, with that module's doc comment, such as the operators an
+        `AsyncSequence` gets from Afluent: that module documents them, and Xcode 27.2's docc
+        traps (exit 133, no message) on Afluent 1.1.53's ten-key `shareFromCache` overload
+        inherited this way.
 """
 
 import json
@@ -111,6 +115,20 @@ def generated_mocks(graphs):
     return {symbol["identifier"]["precise"] for symbol in symbols if symbol.get("pathComponents", [None])[0] in mocks}
 
 
+def inherited_from_other_modules(graph, module):
+    """The precise identifiers of the members `graph`'s types inherit from another module.
+
+    A synthesized member is a default implementation reached through a protocol; one whose doc
+    comment names another module comes from that module's protocol extension.
+    """
+    return {
+        symbol["identifier"]["precise"]
+        for symbol in graph.get("symbols", [])
+        if "::SYNTHESIZED::" in symbol["identifier"]["precise"]
+        and symbol.get("docComment", {}).get("module", module) != module
+    }
+
+
 def without(graph, identifiers):
     """`graph` without the symbols of `identifiers` and the relationships that name one."""
     return dict(
@@ -143,8 +161,9 @@ def _symbol_graph(arguments):
     mocks = generated_mocks(graphs.values())
     missing = []
     for name, text in texts.items():
-        graph = without(graphs[name], mocks) if mocks else graphs[name]
-        # Rewritten only when a double was there, so every other graph is copied byte for byte.
+        left_out = mocks | inherited_from_other_modules(graphs[name], module)
+        graph = without(graphs[name], left_out) if left_out else graphs[name]
+        # Rewritten only when something was left out, so every other graph is copied byte for byte.
         if graph != graphs[name]:
             text = json.dumps(graph)
         missing += documented_without_location(graph, module)

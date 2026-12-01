@@ -6,7 +6,7 @@ load("//tools:swift_rules.bzl", "swift_library")
 # Helpers for testing code built on Afluent: waiting until a condition holds or work is scheduled.
 swift_library(
     name = "AfluentTesting",
-    srcs = glob(["**/*.swift"]),
+    srcs = glob(["**/*.swift"], exclude = ["*.docc/**"]),
     module_name = "AfluentTesting",
     deps = [
         "//Sources/Afluent",

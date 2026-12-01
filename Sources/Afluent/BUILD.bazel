@@ -6,7 +6,7 @@ load("//tools:swift_rules.bzl", "swift_library")
 # Reactive operators over async/await: DeferredTask, AsyncSequence operators, subjects and caches.
 swift_library(
     name = "Afluent",
-    srcs = glob(["**/*.swift"]),
+    srcs = glob(["**/*.swift"], exclude = ["*.docc/**"]),
     module_name = "Afluent",
     visibility = ["//visibility:public"],
 )

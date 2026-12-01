@@ -1,0 +1,72 @@
+name: WASI
+
+# SwiftPM's tests of the package on wasm32-wasi under wasmtime, a 32-bit `Int`, through
+# scripts/wasi_test.py (`just wasi-test` locally): every test target in groups, then each
+# executable in WASI_EXECUTABLES, and those again in release. CI calls it on every branch but main,
+# and Release before it releases. Bazel never builds for WASI, so this is SwiftPM's alone.
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  # The Swift SDK for WebAssembly must match the compiler exactly, so the container pins the patch
+  # release, and the SDK is that release's (swift.org).
+  WASM_SDK_URL: https://download.swift.org/swift-6.4.3-release/wasm-sdk/swift-6.4.3-RELEASE/swift-6.4.3-RELEASE_wasm.artifactbundle.tar.gz
+  WASM_SDK_SHA256: 5f24408dc9737ce4cb23b7e3ed4306cabfa02cc02f22ab260b14579b955d4b12
+  WASMTIME_VERSION: v49.0.3
+  WASMTIME_SHA256: 880fcb026da88ad7fc1713d572b0d03d139758b7da96cd3cb8c9cbf847a521df
+
+jobs:
+  swiftpm:
+    name: SwiftPM tests on WASI
+    runs-on: ubuntu-26.04-arm
+    container: swift:6.4.3
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install curl, xz and Python
+        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils python3
+      - name: Cache the WebAssembly SDK and wasmtime
+        id: tools
+        uses: actions/cache@v6
+        with:
+          path: /opt/wasi-tools
+          key: wasi-tools-${{ runner.arch }}-${{ env.WASM_SDK_SHA256 }}-${{ env.WASMTIME_SHA256 }}
+      - name: Download the WebAssembly SDK and wasmtime
+        if: steps.tools.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p /opt/wasi-tools/bin
+          curl -fsSL -o /opt/wasi-tools/wasm-sdk.artifactbundle.tar.gz "$WASM_SDK_URL"
+          echo "$WASM_SDK_SHA256  /opt/wasi-tools/wasm-sdk.artifactbundle.tar.gz" | sha256sum -c -
+          curl -fsSL -o /tmp/wasmtime.tar.xz \
+            "https://github.com/bytecodealliance/wasmtime/releases/download/$WASMTIME_VERSION/wasmtime-$WASMTIME_VERSION-aarch64-linux.tar.xz"
+          echo "$WASMTIME_SHA256  /tmp/wasmtime.tar.xz" | sha256sum -c -
+          tar -xJf /tmp/wasmtime.tar.xz -C /opt/wasi-tools/bin --strip-components=1 "wasmtime-$WASMTIME_VERSION-aarch64-linux/wasmtime"
+      - name: Install the WebAssembly SDK
+        run: |
+          swift sdk install /opt/wasi-tools/wasm-sdk.artifactbundle.tar.gz
+          echo /opt/wasi-tools/bin >> "$GITHUB_PATH"
+      - uses: actions/cache@v6
+        with:
+          path: .build/wasm
+          key: swiftpm-wasi-${{ runner.arch }}-${{ hashFiles('Package.swift', 'swift/Package.resolved') }}
+          restore-keys: |
+            swiftpm-wasi-${{ runner.arch }}-
+      # The container's swift is the SDK's release, so no swiftly.
+      # --serial, as `just wasi-test` passes: Afluent's own (docs/agents/wasm.md, Limits).
+      - name: Test
+        run: python3 -u scripts/wasi_test.py --no-swiftly --serial
+      # The release linker strips what nothing names, such as records an executable finds only at
+      # run time, so the executables run in release too. The test groups don't: that would double
+      # the job for code the debug run already covers.
+      - name: Test the executables (release)
+        run: python3 -u scripts/wasi_test.py --no-swiftly --executables -c release
+      - name: Keep the logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: wasi-logs
+          path: .build/wasm/logs
+          retention-days: 7

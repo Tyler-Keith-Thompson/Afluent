@@ -53,11 +53,21 @@ def swift_library(name, features = [], copts = [], **kwargs):
         **kwargs
     )
 
-def swift_test(name, features = [], copts = [], **kwargs):
+# IssueReporting finds Swift Testing's recorder (IssueReportingTestSupport) with dlopen of its
+# shared library, then dlsym on the main executable. Bazel links that library statically, so on
+# Linux its symbols are visible to dlsym only when the test exports them; without this,
+# `reportIssue` in a test records nothing and `withKnownIssue` fails. macOS finds them already.
+_TEST_LINKOPTS = select({
+    "@platforms//os:linux": ["-Xlinker", "--export-dynamic"],
+    "//conditions:default": [],
+})
+
+def swift_test(name, features = [], copts = [], linkopts = [], **kwargs):
     _swift_test(
         name = name,
         features = features + _FIRST_PARTY_FEATURES,
         copts = copts + _FIRST_PARTY_COPTS,
+        linkopts = linkopts + _TEST_LINKOPTS,
         package_name = _PACKAGE_NAME,
         **kwargs
     )

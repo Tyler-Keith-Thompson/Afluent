@@ -19,8 +19,22 @@ func testExcludes(_ excludes: [String], wasi exitTestFiles: [String]) -> [String
     wasiTests == nil ? excludes : excludes + exitTestFiles
 }
 
-// Where the Apple-only packages' products are linked (APPLE_ONLY_PACKAGES in scripts/modules.py).
+// Packages only Apple platforms build (APPLE_ONLY_PACKAGES in scripts/modules.py), declared on an
+// Apple host alone, since SwiftPM builds every package's plugins and theirs may not build
+// elsewhere. Their products link for Apple platforms only, even when a Mac cross-compiles.
 let applePlatforms: [Platform] = [.macOS, .macCatalyst, .iOS, .tvOS, .watchOS, .visionOS]
+
+#if canImport(Darwin)
+let appleOnlyDependencies: [Package.Dependency] = [
+    .package(url: "https://github.com/AliSoftware/OHHTTPStubs.git", from: "9.1.0"),
+]
+
+func appleOnly(_ products: Target.Dependency...) -> [Target.Dependency] { products }
+#else
+let appleOnlyDependencies: [Package.Dependency] = []
+
+func appleOnly(_ products: Target.Dependency...) -> [Target.Dependency] { [] }
+#endif
 
 // Typed arrays of their own: as one `Package(...)` expression, a large manifest is too big for
 // the type checker.
@@ -33,10 +47,9 @@ let dependencies: [Package.Dependency] = [
     .package(url: "https://github.com/apple/swift-atomics.git", from: "1.2.0"),
     .package(url: "https://github.com/pointfreeco/swift-clocks.git", exact: "1.1.0"),
     .package(url: "https://github.com/pointfreeco/swift-concurrency-extras.git", from: "1.1.0"),
-    .package(url: "https://github.com/Tyler-Keith-Thompson/SwiftPRNG.git", from: "0.0.6"),
+    .package(url: "https://github.com/Tyler-Keith-Thompson/SwiftPRNG.git", .upToNextMinor(from: "0.0.6")),
     .package(url: "https://github.com/x-sheep/swift-property-based", from: "2.0.1"),
-    .package(url: "https://github.com/AliSoftware/OHHTTPStubs.git", from: "9.1.0"),
-]
+] + appleOnlyDependencies
 
 let targets: [Target] = [
     // Library
@@ -47,10 +60,10 @@ let targets: [Target] = [
     // Shared fixtures (data only) for every test target.
     .target(name: "AfluentTestSupport", path: "Tests/AfluentTestSupport", exclude: bazelFiles),
 
-    .testTarget(name: "AfluentTests", dependencies: ["Afluent", "AfluentTesting", .product(name: "OHHTTPStubs", package: "ohhttpstubs", condition: .when(platforms: applePlatforms)), .product(name: "OHHTTPStubsSwift", package: "ohhttpstubs", condition: .when(platforms: applePlatforms)), .product(name: "ConcurrencyExtras", package: "swift-concurrency-extras"), .product(name: "Clocks", package: "swift-clocks"), .product(name: "Atomics", package: "swift-atomics"), .product(name: "Generators", package: "swiftprng"), .product(name: "PropertyBased", package: "swift-property-based")], exclude: testExcludes(["BUILD.bazel", "Performance"], wasi: [])),
+    .testTarget(name: "AfluentTests", dependencies: ["Afluent", "AfluentTesting", .product(name: "ConcurrencyExtras", package: "swift-concurrency-extras"), .product(name: "Clocks", package: "swift-clocks"), .product(name: "Atomics", package: "swift-atomics"), .product(name: "Generators", package: "swiftprng"), .product(name: "PropertyBased", package: "swift-property-based")] + appleOnly(.product(name: "OHHTTPStubs", package: "ohhttpstubs", condition: .when(platforms: applePlatforms)), .product(name: "OHHTTPStubsSwift", package: "ohhttpstubs", condition: .when(platforms: applePlatforms))), exclude: testExcludes(["BUILD.bazel", "Performance"], wasi: [])),
 
     // Speed-reliant tests, split from the target of the same module (PERFORMANCE_TESTS in scripts/modules.py).
-    .testTarget(name: "AfluentPerformanceTests", dependencies: ["Afluent", "AfluentTesting", .product(name: "OHHTTPStubs", package: "ohhttpstubs", condition: .when(platforms: applePlatforms)), .product(name: "OHHTTPStubsSwift", package: "ohhttpstubs", condition: .when(platforms: applePlatforms)), .product(name: "ConcurrencyExtras", package: "swift-concurrency-extras"), .product(name: "Clocks", package: "swift-clocks"), .product(name: "Atomics", package: "swift-atomics"), .product(name: "Generators", package: "swiftprng"), .product(name: "PropertyBased", package: "swift-property-based")], path: "Tests/AfluentTests/Performance", exclude: testExcludes([], wasi: [])),
+    .testTarget(name: "AfluentPerformanceTests", dependencies: ["Afluent", "AfluentTesting", .product(name: "ConcurrencyExtras", package: "swift-concurrency-extras"), .product(name: "Clocks", package: "swift-clocks"), .product(name: "Atomics", package: "swift-atomics"), .product(name: "Generators", package: "swiftprng"), .product(name: "PropertyBased", package: "swift-property-based")] + appleOnly(.product(name: "OHHTTPStubs", package: "ohhttpstubs", condition: .when(platforms: applePlatforms)), .product(name: "OHHTTPStubsSwift", package: "ohhttpstubs", condition: .when(platforms: applePlatforms))), path: "Tests/AfluentTests/Performance", exclude: testExcludes([], wasi: [])),
 ]
 
 let package = Package(

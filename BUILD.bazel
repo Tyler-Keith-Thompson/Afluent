@@ -4,6 +4,7 @@ load("@rules_xcodeproj//xcodeproj:defs.bzl", "xcodeproj", "xcschemes")
 load("//tools:docc.bzl", "docc_site")
 load("//tools:examples.bzl", "EXAMPLE_PACKAGES")
 load("//tools:executables.bzl", "EXECUTABLE_PACKAGES")
+load("//tools:live_tests.bzl", "LIVE_TEST_PACKAGES")
 load("//tools:macros.bzl", "MACRO_PACKAGES")
 load("//tools:performance_tests.bzl", "PERFORMANCE_TEST_PACKAGES")
 load("//tools:swiftpm.bzl", "swiftpm_manifest_test")
@@ -69,7 +70,14 @@ xcodeproj(
         xcschemes.scheme(
             name = "All tests",
             test = xcschemes.test(
-                test_targets = [xcschemes.test_target(target) for target in TEST_TARGETS],
+                # The live tests (LIVE_TESTS in scripts/modules.py) reach real services: only their
+                # own schemes run them.
+                test_targets = [
+                    xcschemes.test_target(bundle)
+                    for package in TEST_PACKAGES
+                    if package not in LIVE_TEST_PACKAGES
+                    for bundle in TEST_BUNDLES[package]
+                ],
             ),
         ),
     ] + [
@@ -121,7 +129,8 @@ exports_files(["Package.swift"])
 
 # Package.swift must name the same targets with the same dependencies as the Bazel graph, so a
 # commit cannot carry regenerated BUILD.bazel files without the manifest (see tools/swiftpm.bzl).
-# Every library under Sources/ and every test library under Tests/, derived from the layout.
+# Every library under Sources/ and every test library under Tests/, derived from the layout, but
+# the simulator-only and live tests (LIVE_TESTS in scripts/modules.py), which Package.swift leaves out.
 swiftpm_manifest_test(
     name = "package_swift_test",
     size = "small",
@@ -133,7 +142,7 @@ swiftpm_manifest_test(
     ] + ["//Tests/AfluentTestSupport"] + [
         "//" + package + ":" + module + "Library"
         for package in TEST_PACKAGES
-        if package not in SIMULATOR_TEST_PACKAGES
+        if package not in SIMULATOR_TEST_PACKAGES and package not in LIVE_TEST_PACKAGES
         for module in TEST_MODULES[package]
     ],
     # Every library under Sources/ is a product, the umbrella too, but executables, iOS modules,

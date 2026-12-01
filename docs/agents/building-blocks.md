@@ -1,15 +1,41 @@
 # Building blocks
 
-The owner's own libraries, first in line under "Don't reinvent the wheel" (House rules). Reach
-for them before writing a graph, a container or an operator chain by hand, and before adding a
-third-party package for the same job. Add one as a row in `PACKAGES` (`scripts/modules.py`) under its
-identity, the repository's name in lowercase (`swiftprng`), and list a product among a module's
-dependencies as `"<identity>/<Product>"` (`"swiftprng/Generators"`), as the rows below spell them.
+The owner's own libraries come first under "Don't reinvent the wheel" (House rules). Use one before
+you write a graph, a container or an operator chain by hand, and before you add a third-party package
+that does the same job. To add one, put a row in `PACKAGES` (`scripts/modules.py`) under its identity,
+which is the repository's name in lowercase (`swiftprng`). Then list a product among a module's
+dependencies as `"<identity>/<Product>"` (`"swiftprng/Generators"`), spelled as the session's list
+spells them.
 
-| Library | What it is | Use it for |
-|---|---|---|
-| [Grafluent](https://github.com/Tyler-Keith-Thompson/Grafluent) | A generic, high-performance graph library: copy-on-write representations (`AdjacencyList`, `CompressedSparseRow`, `AdjacencyMatrix`, pseudographs, stable graphs), graph classes with invariants (`DirectedAcyclicGraph`, `BipartiteGraph`, `Tree`) and algorithms (traversal, shortest paths, flows, matching, connectivity, isomorphism, layout) | Anything shaped like a graph or DAG: dependency orderings, scheduling, routing, state machines, reachability. Products are per module (`"grafluent/ShortestPaths"`); the umbrella is `grafluent/Grafluent`. |
-| [GrafluentCollections](https://github.com/Tyler-Keith-Thompson/GrafluentCollections) | Graph-shaped collections as copy-on-write values with the standard library's and swift-collections' API shape: balanced search trees (`AVLTree`/`AVLDictionary`, `RedBlackTree`, `Treap`, `SplayTree`) and `FenwickTree` so far; tries, suffix structures, decision diagrams, B-trees, segment, interval and spatial trees, ropes, persistent trees and an LRU cache planned. Tree- and graph-shaped ones convert to the matching Grafluent type | Sorted sets and dictionaries that take inserts and removals, prefix and range sums with updates; check its backlog before hand-writing a planned structure. Products are per module (`"grafluentcollections/BinarySearchTrees"`); the umbrella is `grafluentcollections/GrafluentCollections`. |
-| [SwiftPRNG](https://github.com/Tyler-Keith-Thompson/SwiftPRNG) | Seeded random numbers that reproduce bit for bit on every platform and Swift release: generators as values (`Xoshiro256StarStar`, `Xoroshiro128Plus`, `SplitMix64`, with `jump()` for streams that never overlap), platform-stable draws (`uniform(in:)`, `integer(in:)`, `bernoulli(_:)`, with `checked` spellings), `SeedTree` (a seed per named decision, so adding a draw shifts nothing elsewhere, with overrides and `fitting` to search one subtree for a seed that meets a predicate) and `SeedSearch` (the smallest matching seed, concurrently) | Every seeded test, and any program whose randomness must replay: simulations, procedural generation, games, sampling. Never hand-write a generator. `Xoroshiro128Plus(seed:)` gives the same numbers as a hand-written `SeededRandomNumberGenerator` (xoroshiro128+ seeded by SplitMix64), so replacing one changes no pinned value. Products are per module (`"swiftprng/Generators"`: `Generators`, `Sampling`, `SeedTrees`, `SeedDiscovery`); the umbrella is `swiftprng/SwiftPRNG`. |
-| [DependencyInjection](https://github.com/Tyler-Keith-Thompson/DependencyInjection) | Swift 6 dependency injection: `Factory` values on `Container`, `@Injected` / `@LazyInjected` / `@ConstructorInjected`, unique, cached and shared scopes, hierarchical containers, and `withTestContainer` so concurrent tests never share state | Any seam a test needs to replace (clocks, network, storage). Tests wrap their body in `withTestContainer { }` and register doubles there. Product `"dependencyinjection/DependencyInjection"`. |
-| [Afluent](https://github.com/Tyler-Keith-Thompson/Afluent) | Reactive operators over async/await: `DeferredTask` (a unit of work that yields one value) and `AsyncSequence` extensions with Combine's names (`map`, `flatMap`, `catch`, `retry`, `debounce`, `share`, …), plus `AfluentTesting` | Pipelines over async work where Combine would once have been used; a Combine replacement in new code. Products `"afluent/Afluent"` and, for test targets, `"afluent/AfluentTesting"`. |
+## How they are found
+
+Nobody lists them. `.claude/settings.json` runs `scripts/building_blocks.py --hook` when a Claude
+Code session starts, and its output, one line per library with its README's opening, status and
+products, joins the session's context. A library is a repository of the owner's, neither a fork
+nor archived, whose Package.swift names its package after the repository and offers `.library`
+products, that has a release tag, and whose template stamp says `library` or that has no stamp. A
+new library is in every session once its repository has a release; an app, a server or a game
+never is. The answer is cached for six hours (`~/.cache/building-blocks`). The hook needs `gh`,
+signed in; without it, or offline, it gives the last cached list, or nothing. Run
+`python3 scripts/building_blocks.py` to see the list fresh.
+
+A library whose line reads badly needs its README fixed: the line takes the first sentence of the
+first paragraph of prose, past headings, badges, quotes, lists and code.
+
+## Status
+
+A 1.x library takes minor releases without API breaks, so its `PACKAGES` row is a bare version. A
+0.x library may break its API in any minor release, so its row is `minor:<version>` (`check()`
+refuses a bare one). Most are 0.x and still growing: read the library's backlog before you
+hand-write something it plans. A private repository is out of reach for a public project, because
+SwiftPM resolves dependencies without the owner's credentials. Only a private project can depend on
+one. Work in progress means the README asks not to depend on it yet.
+
+## Notes
+
+- SwiftPRNG: every seeded test, and any program whose randomness must replay, draws from it. Never
+  hand-write a generator. `Xoroshiro128Plus(seed:)` gives the same numbers as a hand-written
+  `SeededRandomNumberGenerator` (xoroshiro128+ seeded by SplitMix64), so replacing one changes no
+  pinned value.
+- DependencyInjection: any seam a test needs to replace (clocks, network, storage). Tests wrap
+  their body in `withTestContainer { }` and register doubles there.

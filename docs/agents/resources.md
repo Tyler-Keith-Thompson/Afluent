@@ -13,6 +13,11 @@ that calls a required-reason API or collects data ships `PrivacyInfo.xcprivacy`,
 `("copy", "PrivacyInfo.xcprivacy")` so it sits at the bundle's root; `check()` refuses one left
 out, a listed path that doesn't exist, and one inside another listed directory.
 
+A module's DocC catalog (`Sources/<Module>/<Module>.docc`) needs no entry in `RESOURCES`: the
+docs build reads it whole. Tutorial listings in its `Resources/` can be ordinary `.swift` files
+(`@Code(name: "Step1.swift", file: "Step1.swift")`). Neither build system compiles them, since the
+generated `srcs` glob excludes `*.docc/**` and SwiftPM skips a `.docc` directory.
+
 Give a test target fixture files (JSON to compare byte for byte, a sample input): put them under
 `Tests/<Target>/` and list them in `RESOURCES` under the target's name
 (`{"<Target>": [("copy", "Fixtures")]}`, paths relative to `Tests/<Target>`), then `just modules`.

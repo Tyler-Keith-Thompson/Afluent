@@ -36,9 +36,18 @@ public final class SingleValueSubject<Success: Sendable>: AsynchronousUnitOfWork
     }
 
     public let state = TaskState<Success>()
-    var alreadySent: Bool {
+
+    /// Whether the subject has completed: sent a value, sent an error, or cancelled.
+    ///
+    /// The answer is a snapshot taken under the subject's lock. Another thread can complete the subject right after
+    /// you read `false`, so a following `send` can still throw ``SubjectError/alreadyCompleted``. A wait that is
+    /// cancelled on its own, leaving the subject pending for its other awaiters, doesn't complete it.
+    ///
+    /// - Complexity: O(1).
+    public var isCompleted: Bool {
         subjectState.withCriticalRegion { $0.sentResult != nil }
     }
+
     private let subjectState = CriticalState(State.noValue)
 
     /// Creates a new `SingleValueSubject`.

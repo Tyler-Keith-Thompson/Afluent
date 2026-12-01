@@ -24,9 +24,15 @@ its expansions (`assertMacroExpansion` from `SwiftSyntaxMacrosGenericTestSupport
 `Issue.record` as its failure handler); one that lists the declaring module tests the expanded
 code. A source that must not compile (a macro's diagnostic as the compiler reports it) is a
 `swift_compile_failure_test` (`tools/compile_failure_test.bzl`) in `Tests/CompileFailures`, a
-hand-written BUILD.bazel no Package.swift target holds, with a control that compiles.
+hand-written BUILD.bazel no Package.swift target holds, with a control that compiles. It takes
+the plugin from its `deps`, as a `swift_library` does: every plugin a module in `deps` lists, or
+reaches through its own deps (an umbrella that re-exports the declaring module), is loaded, so a
+fixture names only the modules it imports.
 `copts` type-checks a fixture under the flags of the target it stands for
 (`["-default-isolation", "MainActor"]`), and `error_count` pins how many errors it reports.
+A fixture that uses code under `#if canImport(UIKit)` (a macro whose protocol refines a UIKit one)
+sets `ios_simulator_minimum_os` (`"18.0"`): it type-checks for the arm64 iOS simulator, against
+deps built for it, and takes `target_compatible_with = ["@platforms//os:macos"]`.
 Expansion code that several plugins share (the package's own and adopters' `.macro` targets)
 lives in a library module in `MODULES` that the plugins list among their dependencies; it keeps
 its product, so adopters' plugins can depend on it. It runs inside the compiler (SwiftPM builds it

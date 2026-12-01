@@ -81,3 +81,8 @@ jobs:
             swiftpm-${{ runner.arch }}-
       - name: Test
         run: swift test
+
+  # SwiftPM on wasm32-wasi under wasmtime (WASI.yml), which `just wasi-test` runs locally.
+  wasi:
+    name: WASI
+    uses: ./.github/workflows/WASI.yml

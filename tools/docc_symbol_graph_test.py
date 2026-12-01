@@ -242,6 +242,46 @@ class MockTests(unittest.TestCase):
         self.assertEqual(actual, expected)
 
 
+class InheritedMemberTests(unittest.TestCase):
+    def test_a_synthesized_member_with_another_modules_doc_comment_is_left_out(self):
+        graph = {"symbols": [
+            {
+                "identifier": {"precise": "s:Sci7AfluentE5shareyyF::SYNTHESIZED::s:1A5PagesV"},
+                "docComment": {"module": "Afluent", "lines": []},
+            },
+        ]}
+        expected = {"s:Sci7AfluentE5shareyyF::SYNTHESIZED::s:1A5PagesV"}
+
+        actual = docc_symbol_graph.inherited_from_other_modules(graph, "A")
+
+        self.assertEqual(actual, expected)
+
+    def test_a_synthesized_member_from_the_modules_own_extension_is_kept(self):
+        graph = {"symbols": [
+            {
+                "identifier": {"precise": "s:1A5ValueP4nameSSvp::SYNTHESIZED::s:1A5ThingV"},
+                "docComment": {"lines": []},
+            },
+            {
+                "identifier": {"precise": "s:1A5ValueP4textSSvp::SYNTHESIZED::s:1A5ThingV"},
+                "docComment": {"module": "A", "lines": []},
+            },
+        ]}
+
+        actual = docc_symbol_graph.inherited_from_other_modules(graph, "A")
+
+        self.assertEqual(actual, set())
+
+    def test_a_declared_member_with_an_inherited_doc_comment_is_kept(self):
+        graph = {"symbols": [
+            {"identifier": {"precise": "s:1A5ThingV4hashyys"}, "docComment": {"module": "Swift"}},
+        ]}
+
+        actual = docc_symbol_graph.inherited_from_other_modules(graph, "A")
+
+        self.assertEqual(actual, set())
+
+
 class CommandTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.mkdtemp(dir=os.environ.get("TEST_TMPDIR"))

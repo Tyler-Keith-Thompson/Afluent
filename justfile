@@ -36,6 +36,19 @@ test-one target:
 filter pattern:
     {{BAZEL}} test //... --test_filter={{pattern}}
 
+# The live tests are `manual` (LIVE_TEST_TAGS), so `//...` never reaches them: they are named here.
+[doc('Run the live tests (LIVE_TESTS in scripts/modules.py) against their real services, with their credentials exported (TEST_ENVIRONMENT); `just test` never runs them')]
+live-test *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd {{PROJECT_ROOT}}
+    targets=$(python3 -c 'import sys; sys.path.insert(0, "scripts"); import modules; print(" ".join("//Tests/" + name for name in modules.LIVE_TESTS))')
+    if [[ -z "$targets" ]]; then
+        echo "No live tests: LIVE_TESTS in scripts/modules.py is empty"
+        exit 0
+    fi
+    {{BAZEL}} test $targets --test_output=all {{args}}
+
 [doc('Run the speed-reliant tests (the PerformanceTests targets) optimized (-O); the rest run in debug only')]
 test-release:
     {{BAZEL_RELEASE}} test --config=release //...
@@ -82,16 +95,19 @@ docs:
     rm -rf {{PROJECT_ROOT}}/.build/docs && mkdir -p {{PROJECT_ROOT}}/.build
     cp -RL {{PROJECT_ROOT}}/bazel-bin/docs {{PROJECT_ROOT}}/.build/docs && chmod -R u+w {{PROJECT_ROOT}}/.build/docs
 
-[doc('SwiftPM tests on wasm32-wasi under wasmtime, a 32-bit Int, in groups of targets, e.g. just wasi-test, just wasi-test -c release, or just wasi-test --targets GreetingsTests')]
+[doc('SwiftPM tests on wasm32-wasi under wasmtime, a 32-bit Int, in groups of targets, e.g. just wasi-test, just wasi-test -c release, just wasi-test --targets <Module>Tests, or just wasi-test --executables (WASI_EXECUTABLES alone)')]
 wasi-test *args="":
     python3 -u {{PROJECT_ROOT}}/scripts/wasi_test.py --serial {{args}}
 
 # The checkout of BenchmarkHarness whose benchmark-harness tool records simulated baselines.
 BENCHMARK_HARNESS := env("BENCHMARK_HARNESS", home_directory() / "workspace" / "BenchmarkHarness")
 
+# The benchmark recipes pass their arguments as "$@" ([positional-arguments]), not {{args}}, which
+# just joins with spaces: a --filter regex such as "BASELINE raw write" stays one argument.
 [doc('Run the benchmarks, e.g. just bench, or just bench --target AfluentBenchmarks')]
-bench *args="":
-    cd {{PROJECT_ROOT}}/Benchmarks && {{SWIFT}} package --allow-writing-to-package-directory benchmark {{args}}
+[positional-arguments]
+bench *args:
+    cd {{PROJECT_ROOT}}/Benchmarks && {{SWIFT}} package --allow-writing-to-package-directory benchmark "$@"
 
 [doc('Record the current results as the baseline named main')]
 bench-baseline:
@@ -101,16 +117,16 @@ bench-baseline:
 bench-compare:
     cd {{PROJECT_ROOT}}/Benchmarks && {{SWIFT}} package --allow-writing-to-package-directory benchmark baseline compare main
 
-[doc("Record the benchmarks' simulated counts (Callgrind in a Linux VM; steady on a busy machine) as the simulated baseline, measuring only targets whose code changed (Bazel caches the rest), e.g. just bench-simulated, or just bench-simulated --target X")]
-bench-simulated *args="": (_simulated-baseline "simulated" args)
+[doc("Record the benchmarks' simulated counts (Callgrind in a Linux VM; steady on a busy machine) as the simulated baseline, measuring only targets whose code changed (Bazel caches the rest), e.g. just bench-simulated, or just bench-simulated --target X; --remeasure measures again uncached")]
+[positional-arguments]
+bench-simulated *args:
+    BENCHMARK_HARNESS={{BENCHMARK_HARNESS}} python3 {{PROJECT_ROOT}}/scripts/bench_simulated.py simulated "$@"
 
 [doc("Record simulated counts as simulated-current and compare them against the simulated baseline, e.g. just bench-simulated-compare --target X")]
-bench-simulated-compare *args="": (_simulated-baseline "simulated-current" "--fresh " + args)
-    cd {{PROJECT_ROOT}}/Benchmarks && {{SWIFT}} package --allow-writing-to-package-directory benchmark baseline compare simulated simulated-current {{args}}
-
-[private]
-_simulated-baseline name args:
-    BENCHMARK_HARNESS={{BENCHMARK_HARNESS}} python3 {{PROJECT_ROOT}}/scripts/bench_simulated.py {{name}} {{args}}
+[positional-arguments]
+bench-simulated-compare *args:
+    BENCHMARK_HARNESS={{BENCHMARK_HARNESS}} python3 {{PROJECT_ROOT}}/scripts/bench_simulated.py simulated-current --fresh "$@"
+    cd {{PROJECT_ROOT}}/Benchmarks && {{SWIFT}} package --allow-writing-to-package-directory benchmark baseline compare simulated simulated-current "$@"
 
 [doc('Generate an Xcode project from the Bazel graph and open it')]
 generate *args="":

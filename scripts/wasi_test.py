@@ -5,14 +5,22 @@
     python3 scripts/wasi_test.py                     # every test target, debug
     python3 scripts/wasi_test.py -c release          # every test target, release
     python3 scripts/wasi_test.py --targets GreetingsTests
+    python3 scripts/wasi_test.py --executables       # WASI_EXECUTABLES alone, no test targets
+    python3 scripts/wasi_test.py --executables Name -c release
 
 Needs swiftly with the Swift toolchain `--swift` (default 6.4.3), its Swift SDK for WebAssembly
 `--sdk` (`swift sdk list`; the install command is on swift.org, "Getting Started with Swift SDKs
-for WebAssembly"), and wasmtime (`brew install wasmtime`). One binary of every test target can
+for WebAssembly"), and wasmtime (`brew install wasmtime`). `--no-swiftly` builds with the `swift`
+on the PATH instead, which must be that release (CI's swift:6.4.3 container). One binary of every test target can
 pass wasmtime's limit of a million functions, so the targets run in groups of `--group-size`:
 <PROJECT>_WASI_TESTS (the project's name in capitals) names a group, and
 Package.swift then declares only its test targets and leaves out each test file with an exit test
 (WASI cannot start a child process). Builds go to .build/wasm, logs to .build/wasm/logs.
+
+After the groups, each executable in WASI_EXECUTABLES (scripts/modules.py) is built alone
+(`--product`) and run under wasmtime, and fails when its standard output or exit status differs
+from the table's or it runs past EXECUTABLE_TIMEOUT seconds. `--executables` runs only those (every
+row, or the comma-separated names given), and `--targets` only the test targets it names.
 
 The toolchain writes one `<Target>-test-runner.wasm` per test target, or, if older, one
 `<Project>PackageTests.xctest` for the group; each runs in turn. Without wasm tail calls,
@@ -39,12 +47,81 @@ SCRATCH = os.path.join(ROOT, ".build", "wasm")
 
 
 def all_targets():
+    """Every test target the WebAssembly run builds, performance ones included: those Package.swift
+    declares (not the simulator-only or live ones) but those NON_WASI_TARGETS leaves out."""
     names = []
-    for name, _ in modules.TEST_TARGETS:
+    for name, _ in modules.package_tests():
+        if name in modules.NON_WASI_TARGETS:
+            continue
         names.append(name)
         if name in modules.PERFORMANCE_TESTS:
             names.append(modules.performance_target(name))
     return names
+
+
+# How long an executable in WASI_EXECUTABLES may run. A program that hangs on WASI fails here rather
+# than holding the run until --timeout.
+EXECUTABLE_TIMEOUT = 60
+
+
+def swift_build(args, *options):
+    """The `swift build` command for wasm32-wasi with `options`: through swiftly's `--swift`
+    toolchain, or with the `swift` on the PATH under `--no-swiftly`."""
+    sdk = args.sdk or f"swift-{args.swift}-RELEASE_wasm"
+    build = ["swift", "build", "-c", args.configuration, *options, "--swift-sdk", sdk,
+             "--scratch-path", SCRATCH, "--toolset", stack_toolset()]
+    return ["swiftly", "run", *build, f"+{args.swift}"] if args.swiftly else build
+
+
+class ExecutableResult:
+    """What an executable printed to standard output and its exit status, both None when it ran
+    past EXECUTABLE_TIMEOUT."""
+
+    def __init__(self, stdout, exit):
+        self.stdout = stdout
+        self.exit = exit
+
+
+def executable_mismatch(name, expected, actual):
+    """Why an executable's run fails against its WASI_EXECUTABLES row, or None when it matches."""
+    if actual.exit is None:
+        return f"{name} was still running after {EXECUTABLE_TIMEOUT} s"
+    if actual.stdout != expected["stdout"] or actual.exit != expected["exit"]:
+        return (f"{name} expected {expected['stdout']!r} and exit {expected['exit']},"
+                f" got {actual.stdout!r} and exit {actual.exit}")
+    return None
+
+
+def run_executable(binary):
+    """Runs a wasm executable under wasmtime, from the checkout, with the test binaries' stack."""
+    command = ["wasmtime", "run", "-W", f"max-wasm-stack={WASM_STACK}", "--dir", ".", binary]
+    try:
+        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=EXECUTABLE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return ExecutableResult(None, None)
+    if result.stderr:
+        sys.stderr.write(result.stderr)
+    return ExecutableResult(result.stdout, result.returncode)
+
+
+def run_executables(args, env, logs, names):
+    """Builds and runs each executable in `names`, rows of WASI_EXECUTABLES; the names of those that
+    failed."""
+    # Unset, the manifest declares every target, the executables among them.
+    env = {key: value for key, value in env.items() if key != f"{modules.PROJECT.upper()}_WASI_TESTS"}
+    failed = []
+    for name in names:
+        log = os.path.join(logs, f"{args.configuration}-{name}-build.log")
+        if run(swift_build(args, "--product", name), env, log, args.timeout) != 0:
+            print(f"{name} build FAILED: see .build/wasm/logs/{os.path.basename(log)}")
+            failed.append(name)
+            continue
+        actual = run_executable(os.path.join(SCRATCH, args.configuration, f"{name}.wasm"))
+        mismatch = executable_mismatch(name, modules.WASI_EXECUTABLES[name], actual)
+        print(f"{name} FAILED: {mismatch}" if mismatch else f"{name}: {actual.stdout!r}, exit {actual.exit}")
+        if mismatch:
+            failed.append(name)
+    return failed
 
 
 def run(cmd, env, log, timeout):
@@ -116,21 +193,40 @@ def test_binaries(products, group):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("-c", "--configuration", default="debug", choices=["debug", "release"])
-    parser.add_argument("--targets", help="comma-separated test targets (default: all)")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--targets", help="comma-separated test targets alone (default: all, then every executable)")
+    selection.add_argument("--executables", nargs="?", const="", metavar="NAMES",
+                           help="WASI_EXECUTABLES alone: every row, or the comma-separated names")
     parser.add_argument("--group-size", type=int, default=8)
     parser.add_argument("--swift", default="6.4.3")
     parser.add_argument("--sdk", default=None, help="default: swift-<swift>-RELEASE_wasm")
+    parser.add_argument("--no-swiftly", dest="swiftly", action="store_false",
+                        help="build with the swift on the PATH, which must be --swift's release")
     parser.add_argument("--xcode", default=os.environ.get(f"{modules.PROJECT.upper()}_WASI_XCODE"))
     parser.add_argument("--timeout", type=int, default=3600, help="seconds per build and per run")
     parser.add_argument("--serial", action="store_true", help="run each binary's tests one at a time")
     args = parser.parse_args()
-    sdk = args.sdk or f"swift-{args.swift}-RELEASE_wasm"
-    targets = args.targets.split(",") if args.targets else all_targets()
+    targets = args.targets.split(",") if args.targets else [] if args.executables is not None else all_targets()
+    executables = (args.executables.split(",") if args.executables else sorted(modules.WASI_EXECUTABLES)) \
+        if not args.targets else []
     # A name Package.swift doesn't declare would build nothing and run nothing, and the run would
     # still pass.
+    left_out = [target for target in targets if target in modules.NON_WASI_TARGETS]
+    if left_out:
+        print(f"NON_WASI_TARGETS in scripts/modules.py leaves out {', '.join(left_out)}: the WebAssembly run doesn't build them")
+        return 2
+    live = [target for target in targets if target in modules.LIVE_TESTS]
+    if live:
+        print(f"LIVE_TESTS in scripts/modules.py lists {', '.join(live)}: Package.swift leaves live tests out, so the WebAssembly run doesn't build them")
+        return 2
     unknown = [target for target in targets if target not in all_targets()]
     if unknown:
         print(f"Unknown test targets: {', '.join(unknown)} (TEST_TARGETS in scripts/modules.py: {', '.join(all_targets())})")
+        return 2
+    unknown = [name for name in executables if name not in modules.WASI_EXECUTABLES]
+    if unknown:
+        print(f"Unknown executables: {', '.join(unknown)} (WASI_EXECUTABLES in scripts/modules.py: "
+              f"{', '.join(sorted(modules.WASI_EXECUTABLES)) or 'none'})")
         return 2
     env = dict(os.environ)
     if args.xcode:
@@ -146,10 +242,7 @@ def main():
         tag = f"{args.configuration}-{start // args.group_size:02}"
         # Debug builds are testable already; a release one must be too, for `@testable import`.
         testable = ["-Xswiftc", "-enable-testing"] if args.configuration == "release" else []
-        build = ["swiftly", "run", "swift", "build", "-c", args.configuration, "--build-tests",
-                 "--swift-sdk", sdk, "--scratch-path", SCRATCH, *testable,
-                 "--toolset", stack_toolset(), f"+{args.swift}"]
-        if run(build, env, os.path.join(logs, tag + "-build.log"), args.timeout) != 0:
+        if run(swift_build(args, "--build-tests", *testable), env, os.path.join(logs, tag + "-build.log"), args.timeout) != 0:
             print(f"{tag} build FAILED ({', '.join(group)}): see .build/wasm/logs/{tag}-build.log")
             failed.append(tag)
             continue
@@ -187,7 +280,8 @@ def main():
                 print("    trap: " + line[:300])
             if group_failed(status, lines):
                 failed.append(f"{tag} {name}")
-    print("FAILED: " + ", ".join(failed) if failed else "All groups passed.")
+    failed += run_executables(args, env, logs, executables)
+    print("FAILED: " + ", ".join(failed) if failed else "All passed.")
     return 1 if failed else 0
 
 

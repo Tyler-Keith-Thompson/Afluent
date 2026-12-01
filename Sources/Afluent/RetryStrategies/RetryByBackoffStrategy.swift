@@ -151,6 +151,13 @@ extension BackoffStrategy where Self == ExponentialBackoffStrategy<ContinuousClo
     /// The waits are `initialDelay`, `initialDelay × multiplier`, `initialDelay × multiplier²`, …,
     /// each capped at `maxDelay`.
     ///
+    /// Each wait is worked out through `Double`, so it is `initialDelay × multiplierⁿ` only to
+    /// within `Double`'s rounding, about one part in 2⁵³. With a multiplier of `2`, an
+    /// `initialDelay` and a `maxDelay` that are whole numbers of milliseconds under 295 seconds
+    /// give exact waits. The same rounding can make the cap take effect one step early: when
+    /// `maxDelay` is within a rounding of the next wait, that retry waits `maxDelay`, a few
+    /// attoseconds longer than the exact wait.
+    ///
     /// ## Example
     /// ```swift
     /// // Waits 1, 2, 4, 8, 16, 32, then 60 seconds between attempts, for ever.
@@ -277,6 +284,13 @@ public actor ExponentialBackoffStrategy<Clock: _Concurrency.Clock>: BackoffStrat
     /// each capped at `maxDelay`; once a wait reaches `maxDelay`, every later one is `maxDelay`.
     /// These are durations already, so the duration unit a ``RetryByBackoffStrategy`` passes to
     /// ``backoff(clock:durationUnit:)`` is ignored.
+    ///
+    /// Each wait is worked out through `Double`, so it is `initialDelay × multiplierⁿ` only to
+    /// within `Double`'s rounding, about one part in 2⁵³. With a multiplier of `2`, an
+    /// `initialDelay` and a `maxDelay` that are whole numbers of milliseconds under 295 seconds
+    /// give exact waits. The same rounding can make the cap take effect one step early: when
+    /// `maxDelay` is within a rounding of the next wait, that retry waits `maxDelay`, a few
+    /// attoseconds longer than the exact wait.
     ///
     /// ## Example
     /// ```swift

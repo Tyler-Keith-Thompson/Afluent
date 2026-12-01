@@ -16,6 +16,12 @@ import Foundation
 ///
 /// Retry `n` waits `min(initialDelay × multiplierⁿ, maxDelay)`, counting from `0`.
 ///
+/// Each wait is worked out through `Double`, so it is `initialDelay × multiplierⁿ` only to
+/// within `Double`'s rounding, about one part in 2⁵³. With a multiplier of `2`, an `initialDelay`
+/// and a `maxDelay` that are whole numbers of milliseconds under 295 seconds give exact waits. The
+/// same rounding can make the cap take effect one step early: when `maxDelay` is within a rounding
+/// of the next wait, that retry waits `maxDelay`, a few attoseconds longer than the exact wait.
+///
 /// ## Example
 /// ```swift
 /// // Reconnects after the interval the server asked for, doubling up to a minute, with jitter.
@@ -79,6 +85,9 @@ public struct ExponentialBackoffSchedule: Sendable, Hashable {
     }
 
     /// The wait before a retry: `min(initialDelay × multiplierʳᵉᵗʳʸ, maxDelay)`.
+    ///
+    /// The product is worked out through `Double`, so it is exact only to within `Double`'s
+    /// rounding; the type's overview says when that matters.
     ///
     /// - Parameter retry: How many retries came before this one, so `0` is the first retry.
     /// - Returns: The wait, never more than ``maxDelay``.

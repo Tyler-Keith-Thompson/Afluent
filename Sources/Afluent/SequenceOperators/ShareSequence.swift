@@ -125,7 +125,19 @@ extension AsyncSequence where Self: Sendable, Element: Sendable {
 /// and is useful in scenarios where multiple tasks need to observe the same stream of values concurrently.
 public struct AsyncBroadcastSequence<Base: AsyncSequence>: Sendable
 where Base: Sendable, Base.Element: Sendable {
+    /// No continuation is resumed while `state`'s lock is held. A waiting iterator's cancellation handler runs under
+    /// its task's lock and takes `state`'s, and resuming a continuation takes the task's lock, so a resume inside the
+    /// critical region could deadlock against a concurrent cancellation. The mutators return the `Resumption`s they
+    /// settle, and the static wrappers resume them once the region ends.
     struct State: Sendable {
+        /// A waiting continuation and the result it is owed, resumed after the lock is released.
+        struct Resumption: Sendable {
+            let continuation: UnsafeContinuation<Result<Element?, Error>, Never>
+            let result: Result<Element?, Error>
+
+            func resume() { continuation.resume(returning: result) }
+        }
+
         enum Terminal {
             case failure(Error)
             case finished
@@ -136,35 +148,38 @@ where Base: Sendable, Base.Element: Sendable {
             var terminal: Terminal?
             var continuation: UnsafeContinuation<Result<Element?, Error>, Never>?
 
-            mutating func drain() {
+            /// Hands the waiting continuation its next element or the end, if either is ready, for the caller to resume
+            /// after the lock is released.
+            mutating func drain() -> Resumption? {
                 if let continuation, let element = buffer.popFirst() {
-                    continuation.resume(returning: .success(element))
                     self.continuation = nil
+                    return Resumption(continuation: continuation, result: .success(element))
                 } else if let terminal, let continuation {
+                    self.continuation = nil
                     switch terminal {
                         case .failure(let error):
                             self.terminal = .finished
-                            continuation.resume(returning: .failure(error))
+                            return Resumption(continuation: continuation, result: .failure(error))
                         case .finished:
-                            continuation.resume(returning: .success(nil))
+                            return Resumption(continuation: continuation, result: .success(nil))
                     }
-                    self.continuation = nil
                 }
+                return nil
             }
 
-            mutating func cancel() {
+            mutating func cancel() -> Resumption? {
                 buffer.removeAll()
                 terminal = .finished
-                drain()
+                return drain()
             }
 
-            mutating func next(_ continuation: UnsafeContinuation<Result<Element?, Error>, Never>) {
+            mutating func next(_ continuation: UnsafeContinuation<Result<Element?, Error>, Never>) -> Resumption? {
                 assert(self.continuation == nil)  // presume that the sides are NOT sendable iterators...
                 self.continuation = continuation
-                drain()
+                return drain()
             }
 
-            mutating func emit(_ result: Result<Element?, Error>) {
+            mutating func emit(_ result: Result<Element?, Error>) -> Resumption? {
                 switch result {
                     case .success(let element):
                         if let element {
@@ -175,7 +190,7 @@ where Base: Sendable, Base.Element: Sendable {
                     case .failure(let error):
                         terminal = .failure(error)
                 }
-                drain()
+                return drain()
             }
         }
 
@@ -199,49 +214,51 @@ where Base: Sendable, Base.Element: Sendable {
             state.withCriticalRegion { $0.establish() }
         }
 
-        mutating func cancel(_ id: Int) {
-            if var side = sides.removeValue(forKey: id) {
-                side.cancel()
-            }
+        mutating func cancel(_ id: Int) -> Resumption? {
+            guard var side = sides.removeValue(forKey: id) else { return nil }
+            return side.cancel()
         }
 
         static func cancel(_ state: CriticalState<State>, id: Int) {
-            state.withCriticalRegion { $0.cancel(id) }
+            state.withCriticalRegion { $0.cancel(id) }?.resume()
         }
 
         mutating func next(
             _ id: Int, continuation: UnsafeContinuation<Result<Element?, Error>, Never>
-        ) {
+        ) -> Resumption? {
             // A side cancelled before its iterator asked for an element is already gone; it ends rather than
             // leaving the continuation unresumed.
             guard sides[id] != nil else {
-                continuation.resume(returning: .success(nil))
-                return
+                return Resumption(continuation: continuation, result: .success(nil))
             }
-            sides[id]?.next(continuation)
+            return sides[id]!.next(continuation)
         }
 
         static func next(_ state: CriticalState<State>, id: Int) async -> Result<
             Element?, Error
         > {
             await withUnsafeContinuation { continuation in
-                state.withCriticalRegion { $0.next(id, continuation: continuation) }
+                state.withCriticalRegion { $0.next(id, continuation: continuation) }?.resume()
             }
         }
 
-        mutating func emit(_ result: Result<Element?, Error>) {
+        /// Hands `result` to every side and returns the waits it settled, to resume after the lock.
+        mutating func emit(_ result: Result<Element?, Error>) -> [Resumption] {
             switch result {
                 case .success(nil): terminal = .finished
                 case .failure(let error): terminal = .failure(error)
                 case .success: break
             }
+            var resumptions = [Resumption]()
             for id in Array(sides.keys) {
-                sides[id]?.emit(result)
+                if let resumption = sides[id]!.emit(result) { resumptions.append(resumption) }
             }
+            return resumptions
         }
 
         static func emit(_ state: CriticalState<State>, result: Result<Element?, Error>) {
-            state.withCriticalRegion { $0.emit(result) }
+            let resumptions = state.withCriticalRegion { $0.emit(result) }
+            for resumption in resumptions { resumption.resume() }
         }
     }
 

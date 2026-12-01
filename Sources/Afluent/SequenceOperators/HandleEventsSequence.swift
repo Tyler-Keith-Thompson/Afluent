@@ -70,6 +70,13 @@ extension AsyncSequence where Self: Sendable {
     ///
     /// Use this to observe or act on events like output, error, completion, or cancellation.
     ///
+    /// The hooks run from the iterator's `next()`. A call that finds the task cancelled runs
+    /// `receiveCancel` and throws `CancellationError`. A call that ends the sequence runs
+    /// `receiveComplete` or `receiveError`. An iteration that stops calling `next()`, such as a
+    /// `for` loop that breaks or returns early, runs no hook. To release a resource however the
+    /// iteration ends, tie it to an object the iterator holds, such as one captured by
+    /// `receiveComplete`, and free the resource in that object's `deinit`.
+    ///
     /// ## Example
     /// ```swift
     /// for try await value in Just(1).handleEvents(receiveOutput: { print("Saw value: \($0)") }) {

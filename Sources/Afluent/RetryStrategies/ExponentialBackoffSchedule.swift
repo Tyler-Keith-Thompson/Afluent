@@ -20,7 +20,8 @@ import Foundation
 /// within `Double`'s rounding, about one part in 2⁵³. With a multiplier of `2`, an `initialDelay`
 /// and a `maxDelay` that are whole numbers of milliseconds under 295 seconds give exact waits. The
 /// same rounding can make the cap take effect one step early: when `maxDelay` is within a rounding
-/// of the next wait, that retry waits `maxDelay`, a few attoseconds longer than the exact wait.
+/// of the next wait, that retry waits `maxDelay`, longer than the exact wait by up to about one
+/// part in 2⁵³ of it, an error that grows with the wait.
 ///
 /// ## Example
 /// ```swift

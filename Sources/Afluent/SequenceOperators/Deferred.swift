@@ -49,8 +49,11 @@ extension AsyncSequences {
             var upstreamIterator: Upstream.AsyncIterator?
 
             public mutating func next() async throws -> Upstream.AsyncIterator.Element? {
-                try Task.checkCancellation()
                 if upstreamIterator == nil {
+                    // Cancelled before the upstream exists: don't start it. Once it exists, its
+                    // iterator handles cancellation, so operators inside the closure (handleEvents'
+                    // receiveCancel, say) see it rather than this iterator throwing over them.
+                    try Task.checkCancellation()
                     upstreamIterator = try await upstream().makeAsyncIterator()
                 }
                 // Advanced in place: a copy would leave a value-type iterator where it was.

@@ -30,15 +30,22 @@ extension AsyncSequences {
                         if iterator == nil {
                             iterator = AsyncThrowingStream<Element, Error> {
                                 [upstream, transform] continuation in
-                                Task { [transform] in
+                                let task = Task { [transform] in
                                     do {
                                         try Task.checkCancellation()
                                         try await withThrowingTaskGroup(of: Void.self) { group in
                                             for try await el in upstream {
                                                 group.addTask {
-                                                    try Task.checkCancellation()
-                                                    for try await e in try await transform(el) {
-                                                        continuation.yield(e)
+                                                    // An inner sequence's error ends the stream at once rather than
+                                                    // through the group, which surfaces it only after the upstream
+                                                    // and every sibling finish. The stream's end cancels the task.
+                                                    do {
+                                                        try Task.checkCancellation()
+                                                        for try await e in try await transform(el) {
+                                                            continuation.yield(e)
+                                                        }
+                                                    } catch {
+                                                        continuation.finish(throwing: error)
                                                     }
                                                 }
                                             }
@@ -49,6 +56,9 @@ extension AsyncSequences {
                                         continuation.finish(throwing: error)
                                     }
                                 }
+                                // Cancelling the consumer, dropping the iterator or an error ends the stream;
+                                // stop the upstream and every inner sequence with it.
+                                continuation.onTermination = { _ in task.cancel() }
                             }.makeAsyncIterator()
                         }
 
@@ -56,6 +66,9 @@ extension AsyncSequences {
                             return element
                         }
 
+                        // A stream cancelled while its consumer waits ends with nil, not an error; report the
+                        // cancellation so a cancelled consumer can't mistake it for the end of the sequence.
+                        try Task.checkCancellation()
                         return nil
                 }
             }

@@ -13,7 +13,8 @@ extension AsynchronousUnitOfWork {
     ///
     /// ## Discussion
     /// When the provided conditions evaluate to `true`, a `SIGTRAP` signal is raised
-    /// (a trap on WASI), which typically causes the program to pause execution in a debugger.
+    /// (a breakpoint exception on Windows, a trap on WASI), which typically causes the program to
+    /// pause execution in a debugger.
     /// This enables you to inspect state or step through code at critical points.
     ///
     /// - Parameters:
@@ -70,8 +71,9 @@ extension AsynchronousUnitOfWork {
     /// Inserts an unconditional breakpoint on error into the asynchronous unit of work.
     ///
     /// ## Discussion
-    /// This function triggers a `SIGTRAP` signal (a trap on WASI) whenever the asynchronous
-    /// operation produces an error, allowing you to pause execution immediately when any failure occurs.
+    /// This function triggers a `SIGTRAP` signal (a breakpoint exception on Windows, a trap on WASI)
+    /// whenever the asynchronous operation produces an error, allowing you to pause execution
+    /// immediately when any failure occurs.
     ///
     /// ## Example
     /// ```swift

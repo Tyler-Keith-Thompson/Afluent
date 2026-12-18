@@ -60,17 +60,9 @@ extension AUOWCache {
                 cachedWork.cancel()
             }
             return cache.create(
-                unitOfWork: unitOfWork.handleEvents(
-                    receiveOutput: { [weak cache] _ in
-                        cache?.clearAsynchronousUnitOfWork(withKey: key)
-                    },
-                    receiveError: { [weak cache] _ in
-                        cache?.clearAsynchronousUnitOfWork(withKey: key)
-                    },
-                    receiveCancel: { [weak cache] in
-                        cache?.clearAsynchronousUnitOfWork(withKey: key)
-                    }
-                ).share(),
+                unitOfWork: Workers.Share(upstream: unitOfWork) { [weak cache] share in
+                    cache?.evict(share, keyedBy: key)
+                },
                 keyedBy: key
             ).eraseToAnyUnitOfWork()
         }

@@ -12,10 +12,16 @@ extension Workers {
     where Upstream.Success == Success {
         let state = TaskState<Success>()
         let upstream: Upstream
-        private lazy var task = Task { try await upstream.operation() }
+        /// Runs when the work ends and when it is cancelled, so it may run more than once.
+        private let onEnd: (@Sendable (Share) -> Void)?
+        private lazy var task = Task {
+            defer { onEnd?(self) }
+            return try await upstream.operation()
+        }
 
-        init(upstream: Upstream) {
+        init(upstream: Upstream, onEnd: (@Sendable (Share) -> Void)? = nil) {
             self.upstream = upstream
+            self.onEnd = onEnd
         }
 
         public var result: Result<Success, Error> {
@@ -42,6 +48,8 @@ extension Workers {
 
         public nonisolated func cancel() {
             state.cancel()
+            // Here as well as when the task ends: a caller arriving before then would join work that can only throw.
+            onEnd?(self)
             Task { await task.cancel() }
         }
     }

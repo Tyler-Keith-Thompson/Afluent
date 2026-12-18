@@ -2,7 +2,6 @@
 //  SingleValueSubjectIsCompletedTests.swift
 //
 
-import ConcurrencyExtras
 import Foundation
 import PropertyBased
 import Testing
@@ -20,20 +19,21 @@ struct SingleValueSubjectIsCompletedTests {
         #expect(actual == false)
     }
 
-    @available(macOS 13.0, iOS 16.0, watchOS 9.0, tvOS 16.0, visionOS 1.0, *)
+    @available(macOS 15.0, iOS 18.0, watchOS 11.0, tvOS 18.0, visionOS 2.0, *)
     @Test("A subject with only pending awaiters is not completed")
     func pendingAwaitersDoNotCompleteTheSubject() async throws {
-        try await withMainSerialExecutor {
-            let sut = SingleValueSubject<Int>()
-            let waiters = (0..<3).map { _ in Task { try await sut.execute() } }
-            await Task.megaYield()
-
-            let actual = sut.isCompleted
-
-            #expect(actual == false)
-            try sut.send(1)
-            for waiter in waiters { _ = try await waiter.value }
+        let executor = RunUntilSuspendedExecutor()
+        let sut = SingleValueSubject<Int>()
+        let waiters = (0..<3).map { _ in
+            Task(executorPreference: executor) { try await sut.execute(executorPreference: executor) }
         }
+        executor.runUntilSuspended()
+
+        let actual = sut.isCompleted
+
+        #expect(actual == false)
+        try sut.send(1)
+        for waiter in waiters { _ = try await waiter.value }
     }
 
     @Test("send(_:) completes the subject")
@@ -77,41 +77,39 @@ struct SingleValueSubjectIsCompletedTests {
         #expect(actual == true)
     }
 
-    @available(macOS 13.0, iOS 16.0, watchOS 9.0, tvOS 16.0, visionOS 1.0, *)
+    @available(macOS 15.0, iOS 18.0, watchOS 11.0, tvOS 18.0, visionOS 2.0, *)
     @Test("Cancelling a task awaiting execute() completes the subject")
     func cancellingAnExecuteCompletesTheSubject() async {
-        await withMainSerialExecutor {
-            let sut = SingleValueSubject<Int>()
-            let waiter = Task { try await sut.execute() }
-            await Task.megaYield()
+        let executor = RunUntilSuspendedExecutor()
+        let sut = SingleValueSubject<Int>()
+        let waiter = Task(executorPreference: executor) { try await sut.execute(executorPreference: executor) }
+        executor.runUntilSuspended()
 
-            waiter.cancel()
-            _ = await waiter.result
+        waiter.cancel()
+        _ = await waiter.result
 
-            let actual = sut.isCompleted
-            #expect(actual == true)
-        }
+        let actual = sut.isCompleted
+        #expect(actual == true)
     }
 
-    @available(macOS 13.0, iOS 16.0, watchOS 9.0, tvOS 16.0, visionOS 1.0, *)
+    @available(macOS 15.0, iOS 18.0, watchOS 11.0, tvOS 18.0, visionOS 2.0, *)
     @Test("Cancelling one wait through the subject's operation leaves it pending, not completed")
     func cancellingOneOperationWaitLeavesTheSubjectPending() async throws {
-        try await withMainSerialExecutor {
-            let expected = 7
-            let sut = SingleValueSubject<Int>()
-            let cancelled = Task { try await sut._operation()() }
-            let remaining = Task { try await sut._operation()() }
-            await Task.megaYield()
+        let expected = 7
+        let executor = RunUntilSuspendedExecutor()
+        let sut = SingleValueSubject<Int>()
+        let cancelled = Task(executorPreference: executor) { try await sut._operation()() }
+        let remaining = Task(executorPreference: executor) { try await sut._operation()() }
+        executor.runUntilSuspended()
 
-            cancelled.cancel()
-            _ = await cancelled.result
+        cancelled.cancel()
+        _ = await cancelled.result
 
-            let actual = sut.isCompleted
-            #expect(actual == false)
-            try sut.send(expected)
-            let received = try await remaining.value
-            #expect(received == expected)
-        }
+        let actual = sut.isCompleted
+        #expect(actual == false)
+        try sut.send(expected)
+        let received = try await remaining.value
+        #expect(received == expected)
     }
 
     @Test("isCompleted is true exactly when a send, an error send or a cancel has happened")

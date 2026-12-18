@@ -3,7 +3,6 @@
 //  Afluent
 //
 
-import ConcurrencyExtras
 import Foundation
 import PropertyBased
 import Testing
@@ -12,26 +11,24 @@ import Testing
 
 @Suite(.timeLimit(.minutes(1)))
 struct SubjectSubscriptionTests {
+    @available(macOS 26.0, iOS 26.0, watchOS 26.0, tvOS 26.0, visionOS 26.0, *)
     @Test("Cancelling a pending wait throws CancellationError, and the next wait receives every value sent after it")
     func cancellingAPendingWaitKeepsTheSubscription() async throws {
-        // The main serial executor and the yield let the wait register before it is cancelled.
-        try await withMainSerialExecutor {
-            let subject = PassthroughSubject<Int>()
-            let sut = subject.makeSubscription()
-            let waiting = Task { try await sut.next() }
-            await Task.megaYield()
-            waiting.cancel()
-            let waited = await waiting.result
-            let actualError: (any Error)? = if case .failure(let error) = waited { error } else { nil }
-            let expected: [Int?] = [1, 2]
+        let subject = PassthroughSubject<Int>()
+        let sut = subject.makeSubscription()
+        // Runs synchronously until the call suspends, so the wait is registered before it is cancelled.
+        let waiting = Task.immediate { try await sut.next() }
+        waiting.cancel()
+        let waited = await waiting.result
+        let actualError: (any Error)? = if case .failure(let error) = waited { error } else { nil }
+        let expected: [Int?] = [1, 2]
 
-            subject.send(1)
-            subject.send(2)
-            let actual: [Int?] = [try await sut.next(), try await sut.next()]
+        subject.send(1)
+        subject.send(2)
+        let actual: [Int?] = [try await sut.next(), try await sut.next()]
 
-            #expect(actualError is CancellationError)
-            #expect(actual == expected)
-        }
+        #expect(actualError is CancellationError)
+        #expect(actual == expected)
     }
 
     @Test("A cancelled wait takes nothing from the buffer, so values sent before and after it arrive in order")
@@ -65,27 +62,25 @@ struct SubjectSubscriptionTests {
         #expect(subscription == nil)
     }
 
+    @available(macOS 26.0, iOS 26.0, watchOS 26.0, tvOS 26.0, visionOS 26.0, *)
     @Test("Cancelling a task waiting in the subject's iterator still ends that iterator and drops its subscription")
     func iteratorCancellationStillEndsTheSubscription() async throws {
-        // The main serial executor and the yield let the wait register before it is cancelled.
-        try await withMainSerialExecutor {
-            let subject = PassthroughSubject<Int>()
-            let iterator = subject.makeAsyncIterator()
-            let waiting = Task {
-                var iterator = iterator
-                return try await iterator.next()
-            }
-            await Task.megaYield()
-            waiting.cancel()
-            let waited = try await waiting.value
-
-            subject.send(5)
-            var after = iterator
-            let actual = try await after.next()
-
-            #expect(waited == nil)
-            #expect(actual == nil)
+        let subject = PassthroughSubject<Int>()
+        let iterator = subject.makeAsyncIterator()
+        // Runs synchronously until the call suspends, so the wait is registered before it is cancelled.
+        let waiting = Task.immediate {
+            var iterator = iterator
+            return try await iterator.next()
         }
+        waiting.cancel()
+        let waited = try await waiting.value
+
+        subject.send(5)
+        var after = iterator
+        let actual = try await after.next()
+
+        #expect(waited == nil)
+        #expect(actual == nil)
     }
 
     @Test("A CurrentValueSubject's subscription starts with the current value, then the values sent after it")
@@ -157,32 +152,49 @@ struct SubjectSubscriptionTests {
         #expect(second == "login")
     }
 
-    @available(macOS 13.0, iOS 16.0, watchOS 9.0, tvOS 16.0, visionOS 1.0, *)
+    @available(macOS 26.0, iOS 26.0, watchOS 26.0, tvOS 26.0, visionOS 26.0, *)
     @Test("A batch run over a subscription that is cancelled leaves the subscription for the next run")
     func cancelledBatchRunLeavesTheSubscription() async throws {
-        // The main serial executor and the yield let the first run reach its wait before it is cancelled.
-        try await withMainSerialExecutor {
-            let subject = PassthroughSubject<Int>()
-            let subscription = subject.makeSubscription()
-            let firstRun = Task {
-                for try await _ in AsyncIteratorSequence(subscription).batch(strategy: .count(2)) {}
-            }
-            await Task.megaYield()
-            firstRun.cancel()
-            _ = await firstRun.result
-            let expected: [[Int]] = [[1, 2], [3]]
+        /// Yields to `waiting` once each call's wait for the subject's next value is registered.
+        struct SignalsWaiting: AsyncIteratorProtocol, Sendable {
+            let base: SubjectSubscription<Int>
+            let waiting: AsyncStream<Void>.Continuation
 
-            subject.send(1)
-            subject.send(2)
-            subject.send(3)
-            subject.send(completion: .finished)
-            var actual: [[Int]] = []
-            for try await batch in AsyncIteratorSequence(subscription).batch(strategy: .count(2)) {
-                actual.append(batch)
+            func next() async throws -> Int? {
+                // Runs synchronously until the call suspends, which is at its registered wait.
+                let wait = Task.immediate { [base] in
+                    try await base.next()
+                }
+                waiting.yield()
+                return try await withTaskCancellationHandler {
+                    try await wait.value
+                } onCancel: {
+                    wait.cancel()
+                }
             }
-
-            #expect(actual == expected)
         }
+        let subject = PassthroughSubject<Int>()
+        let subscription = subject.makeSubscription()
+        let (waits, waiting) = AsyncStream<Void>.makeStream()
+        let firstRun = Task {
+            let upstream = AsyncIteratorSequence(SignalsWaiting(base: subscription, waiting: waiting))
+            for try await _ in upstream.batch(strategy: .count(2)) {}
+        }
+        for await _ in waits { break }
+        firstRun.cancel()
+        _ = await firstRun.result
+        let expected: [[Int]] = [[1, 2], [3]]
+
+        subject.send(1)
+        subject.send(2)
+        subject.send(3)
+        subject.send(completion: .finished)
+        var actual: [[Int]] = []
+        for try await batch in AsyncIteratorSequence(subscription).batch(strategy: .count(2)) {
+            actual.append(batch)
+        }
+
+        #expect(actual == expected)
     }
 
     @Test("A subscription with cancelled waits between the sends returns every value sent, in order")

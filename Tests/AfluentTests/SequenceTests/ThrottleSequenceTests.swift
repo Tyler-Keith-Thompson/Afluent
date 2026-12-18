@@ -388,8 +388,14 @@ struct ThrottleSequenceTests {
                 for: .milliseconds(10), clock: testClock, latest: true)
             let task = Task {
                 do {
-                    for try await el in throttledStream {
+                    var iterator = throttledStream.makeAsyncIterator()
+                    // The first call starts the throttle's upstream task, which copies this scope's task locals.
+                    var next = try await ThrottleTaskLifetime.$current.withValue(
+                        ThrottleTaskLifetime(ended: upstream.taskEnded)
+                    ) { try await iterator.next() }
+                    while let el = next {
                         await test.append(el)
+                        next = try await iterator.next()
                     }
                     finished.store(true, ordering: .sequentiallyConsistent)
                 } catch {
@@ -511,8 +517,14 @@ struct ThrottleSequenceTests {
                 for: .milliseconds(10), clock: testClock, latest: false)
             let task = Task {
                 do {
-                    for try await el in throttledStream {
+                    var iterator = throttledStream.makeAsyncIterator()
+                    // The first call starts the throttle's upstream task, which copies this scope's task locals.
+                    var next = try await ThrottleTaskLifetime.$current.withValue(
+                        ThrottleTaskLifetime(ended: upstream.taskEnded)
+                    ) { try await iterator.next() }
+                    while let el = next {
                         await test.append(el)
+                        next = try await iterator.next()
                     }
                     finished.store(true, ordering: .sequentiallyConsistent)
                 } catch {
@@ -558,23 +570,18 @@ struct ThrottleSequenceTests {
         steps: for (i, step) in streamInput.enumerated() {
             if step == "-" {
                 await testClock.advance(by: .milliseconds(10))
-                await Task.megaYield()
                 advancedDuration.wrappingIncrement(by: 10, ordering: .sequentiallyConsistent)
             } else if step == "`" {
                 await testClock.advance(by: .milliseconds(5))
-                await Task.megaYield()
                 advancedDuration.wrappingIncrement(by: 5, ordering: .sequentiallyConsistent)
             } else if let val = Int(String(step)) {
                 continuation.yield(val)
-                await Task.megaYield()
                 if !upstreamTerminated { yieldedValues += 1 }
             } else if step.lowercased() == "e" {
                 continuation.yield(with: .failure(TestError.upstreamError))
-                await Task.megaYield()
                 upstreamTerminated = true
             } else if step == "|" {
                 continuation.finish()
-                await Task.megaYield()
                 upstreamTerminated = true
             }
 
@@ -582,18 +589,17 @@ struct ThrottleSequenceTests {
             // output yet (for "123|-", the output stays "1" through "2", "3" and "|"). If the clock moves before
             // it does, the throttle can emit a staged element instead of the expected one, or instead of
             // finishing. So wait for the throttle's upstream task to catch up first. It stages each element
-            // before asking for the next, so `yieldedValues + 1` requests means every value is staged. The end
-            // of the upstream is seen as it is delivered, one actor call before the throttle records it.
+            // before asking for the next, so `yieldedValues + 1` requests means every value is staged. It records
+            // the end of the upstream last, so that is in place once the task has ended.
             let expectedRequests = yieldedValues + (upstreamTerminated ? 0 : 1)
             let expectTerminated = upstreamTerminated
             do {
                 try await wait(
                     until: upstream.requests.load(ordering: .sequentiallyConsistent)
                         >= expectedRequests
-                        && upstream.terminated.load(ordering: .sequentiallyConsistent)
+                        && upstream.taskEnded.load(ordering: .sequentiallyConsistent)
                             == expectTerminated,
                     timeout: .seconds(2))
-                if upstreamTerminated { await Task.megaYield() }
             } catch {
                 Issue.record(
                     "The throttle never took input step \(i) (\(step)) of test case \(testCase).")
@@ -607,12 +613,12 @@ struct ThrottleSequenceTests {
             let expectError = expectedOutputForStep.contains("e")
             let expectFinish = expectedOutputForStep.contains("|")
 
-            // `megaYield` alone doesn't guarantee the consumer has caught up: the throttle's chain of awaits can
-            // need more scheduling rounds than it provides, especially under CPU load. If the consumer falls
-            // behind, later upstream events overwrite values it hasn't consumed yet and the test fails spuriously.
-            // So wait (bounded, in real time) for the expected state before asserting. If it never arrives, the
-            // timeout is recorded, the expectations below show the mismatch, and the rest of the case is skipped,
-            // so a regression costs one timeout rather than one per remaining step.
+            // The consumer may not have caught up yet: the throttle's chain of awaits takes several scheduling
+            // rounds, more under CPU load. If it falls behind, later upstream events overwrite values it hasn't
+            // consumed yet and the test fails spuriously. So wait (bounded, in real time) for the expected state
+            // before asserting. If it never arrives, the timeout is recorded, the expectations below show the
+            // mismatch, and the rest of the case is skipped, so a regression costs one timeout rather than one per
+            // remaining step.
             let reachedExpectedState: Bool
             do {
                 try await wait(
@@ -648,24 +654,31 @@ struct ThrottleSequenceTests {
     }
 }
 
-/// Counts what the throttle's upstream task has asked for and been given.
+/// Counts what the throttle's upstream task has asked for, and tells when that task has ended.
 private final class UpstreamProgress: Sendable {
     let requests = ManagedAtomic<Int>(0)
-    let terminated = ManagedAtomic<Bool>(false)
+    let taskEnded = ManagedAtomic<Bool>(false)
 
     func observe<S: AsyncSequence & Sendable>(_ upstream: S) -> AsyncSequences.HandleEvents<S>
     where S.Element: Sendable {
         upstream.handleEvents(
             receiveNext: { [requests] in
                 requests.wrappingIncrement(ordering: .sequentiallyConsistent)
-            },
-            receiveError: { [terminated] _ in
-                terminated.store(true, ordering: .sequentiallyConsistent)
-            },
-            receiveComplete: { [terminated] in
-                terminated.store(true, ordering: .sequentiallyConsistent)
             })
     }
+}
+
+/// A task-local value that marks the end of the throttle's upstream task, which the tests can't await. That task
+/// copies the value from the call that starts it and drops it when it ends, so the value is released once the task
+/// has ended and the call has returned.
+private final class ThrottleTaskLifetime: Sendable {
+    @TaskLocal static var current: ThrottleTaskLifetime?
+
+    let ended: ManagedAtomic<Bool>
+
+    init(ended: ManagedAtomic<Bool>) { self.ended = ended }
+
+    deinit { ended.store(true, ordering: .sequentiallyConsistent) }
 }
 
 private actor ElementContainer<V> {

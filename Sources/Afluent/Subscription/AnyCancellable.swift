@@ -7,14 +7,10 @@
 
 import Foundation
 
-/// Stores an erased unit of work and provides a mechanism to cancel it.
+/// A handle that cancels something when it is asked to, or when it is released.
 ///
-/// `AnyCancellable` acts as a type-erased token that manages the lifecycle of an asynchronous unit of work.
-/// When this instance is deinitialized, the associated unit of work is automatically cancelled, ensuring
-/// that ongoing asynchronous operations do not continue unnecessarily.
-///
-/// Use `AnyCancellable` to hold onto and control asynchronous tasks, typically returned from operations that
-/// support cancellation.
+/// `subscribe()` and `sink(receiveCompletion:receiveOutput:)` return one for the work they start. Hold it for as long
+/// as the work should run: when the handle is deinitialized, the work is cancelled.
 ///
 /// ```swift
 /// let cancellable = someAsynchronousUnitOfWork.subscribe()
@@ -22,14 +18,43 @@ import Foundation
 /// cancellable.cancel()
 /// // Or let `cancellable` go out of scope to cancel automatically.
 /// ```
+///
+/// To return a handle from an API that starts and stops callbacks, make one from a closure with ``init(_:)``.
 public final class AnyCancellable: Hashable, Sendable {
     public static func == (lhs: AnyCancellable, rhs: AnyCancellable) -> Bool {
         lhs === rhs
     }
 
-    let unitOfWork: any AsynchronousUnitOfWork
+    private enum Cancellation: Sendable {
+        case unitOfWork(any AsynchronousUnitOfWork)
+        /// The closure to run, or `nil` once a call to `cancel()` has taken it.
+        case closure(CriticalState<(@Sendable () -> Void)?>)
+    }
+
+    private let cancellation: Cancellation
+
     init<U: AsynchronousUnitOfWork>(_ upstream: U) {
-        unitOfWork = upstream
+        cancellation = .unitOfWork(upstream)
+    }
+
+    /// Creates a handle that runs a closure when it is cancelled.
+    ///
+    /// The closure runs exactly once: on the first call to ``cancel()``, or when the handle is deinitialized if
+    /// nothing cancelled it before. It runs synchronously on the thread that cancels or releases the handle, and is
+    /// released once it has run.
+    ///
+    /// Use it to return a handle from an API that starts and stops callbacks:
+    ///
+    /// ```swift
+    /// func observe(_ name: Notification.Name, handler: @escaping @Sendable () -> Void) -> AnyCancellable {
+    ///     let id = observers.add(name, handler)
+    ///     return AnyCancellable { observers.remove(id) }
+    /// }
+    /// ```
+    ///
+    /// - Parameter cancel: The closure to run on cancellation.
+    public init(_ cancel: @escaping @Sendable () -> Void) {
+        cancellation = .closure(CriticalState(cancel))
     }
 
     deinit {
@@ -40,15 +65,21 @@ public final class AnyCancellable: Hashable, Sendable {
         hasher.combine(ObjectIdentifier(self))
     }
 
-    /// Cancels the asynchronous unit of work immediately.
+    /// Cancels the unit of work, or runs the closure the handle was made with.
     ///
-    /// Call this method to explicitly cancel the associated asynchronous operation before the
-    /// `AnyCancellable` instance is deallocated. This prevents any further work or callbacks from
-    /// occurring related to the unit of work.
+    /// A closure runs on the first call only. A call made while another thread is running the closure returns without
+    /// waiting for it.
     ///
     /// - Important: If not called manually, cancellation will occur automatically when this instance is deinitialized.
     public func cancel() {
-        unitOfWork.cancel()
+        switch cancellation {
+            case .unitOfWork(let unitOfWork):
+                unitOfWork.cancel()
+            case .closure(let state):
+                // Taken under the lock but run outside it, so the closure may call cancel() itself.
+                let cancel = state.withCriticalRegion { $0.take() }
+                cancel?()
+        }
     }
 
     /// Stores this type-erasing cancellable instance in the specified collection.

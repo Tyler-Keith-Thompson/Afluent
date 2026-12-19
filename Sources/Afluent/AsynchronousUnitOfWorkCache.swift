@@ -89,6 +89,17 @@ public final class AsynchronousUnitOfWorkCache: Sendable {
         _ = state.withCriticalRegion { $0.removeValue(forKey: key) }
     }
 
+    /// Removes `unitOfWork` if it is still the one cached for the key, leaving any other entry in place.
+    ///
+    /// Work that was cancelled can end after new work has taken its key.
+    func evict(_ unitOfWork: any AnySendableReference, keyedBy key: Int) {
+        // The removed value is released once the region returns, outside the lock.
+        _ = state.withCriticalRegion { cache -> (any AsynchronousUnitOfWork & AnySendableReference)? in
+            guard cache[key] === unitOfWork else { return nil }
+            return cache.removeValue(forKey: key)
+        }
+    }
+
     /// Cancels all cached units of work and removes them from the cache upon deinitialization.
     ///
     /// This ensures no hanging work remains in memory if the cache is released.

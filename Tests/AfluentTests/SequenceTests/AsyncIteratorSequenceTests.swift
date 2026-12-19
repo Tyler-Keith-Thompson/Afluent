@@ -92,29 +92,47 @@ struct AsyncIteratorSequenceTests {
         #expect(subscription == nil)
     }
 
-    @available(macOS 13.0, iOS 16.0, watchOS 9.0, tvOS 16.0, visionOS 1.0, *)
+    @available(macOS 26.0, iOS 26.0, watchOS 26.0, tvOS 26.0, visionOS 26.0, *)
     @Test("Cancelling a batch consumer of a wrapped subject iterator unsubscribes it, so later sends don't reach it")
     func cancellingTheConsumerUnsubscribes() async throws {
-        // The main serial executor and the yield let the consumer reach its wait for the subject's next value
-        // before it is cancelled.
-        try await withMainSerialExecutor {
-            let subject = PassthroughSubject<Int>()
-            let batches = AsyncIteratorSequence(subject.makeAsyncIterator()).batch(strategy: .count(2))
-            let consumer = Task {
-                for try await _ in batches {}
+        /// Yields to `waiting` once each call's wait for the subject's next value is registered.
+        struct SignalsWaiting: AsyncIteratorProtocol, Sendable {
+            let base: PassthroughSubject<Int>.Iterator
+            let waiting: AsyncStream<Void>.Continuation
+
+            func next() async throws -> Int? {
+                // Runs synchronously until the call suspends, which is at its registered wait.
+                let wait = Task.immediate { [base] in
+                    var base = base
+                    return try await base.next()
+                }
+                waiting.yield()
+                return try await withTaskCancellationHandler {
+                    try await wait.value
+                } onCancel: {
+                    wait.cancel()
+                }
             }
-            await Task.megaYield()
-            consumer.cancel()
-            _ = await consumer.result
-            let expected: [[Int]] = []
-
-            subject.send(4)
-            subject.send(completion: .finished)
-            var actual: [[Int]] = []
-            for try await batch in batches { actual.append(batch) }
-
-            #expect(actual == expected)
         }
+        let subject = PassthroughSubject<Int>()
+        let (waits, waiting) = AsyncStream<Void>.makeStream()
+        let batches = AsyncIteratorSequence(
+            SignalsWaiting(base: subject.makeAsyncIterator(), waiting: waiting)
+        ).batch(strategy: .count(2))
+        let consumer = Task {
+            for try await _ in batches {}
+        }
+        for await _ in waits { break }
+        consumer.cancel()
+        _ = await consumer.result
+        let expected: [[Int]] = []
+
+        subject.send(4)
+        subject.send(completion: .finished)
+        var actual: [[Int]] = []
+        for try await batch in batches { actual.append(batch) }
+
+        #expect(actual == expected)
     }
 
     @Test(

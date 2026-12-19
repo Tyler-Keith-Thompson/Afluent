@@ -69,6 +69,9 @@ final class TrackedTestClock: Clock, @unchecked Sendable {
     /// already in place.
     func advance(by duration: Duration) async {
         let target = now.advanced(by: duration)
+        // No test's outcome depends on the yields here and below: one that needs a sleep in place first passes
+        // `whenSleeping`. They give a task that wakes when it shouldn't a chance to run, so a test that checks
+        // nothing happened yet is likelier to catch it.
         while true {
             await Task.megaYield()
             let next: AsyncThrowingStream<Never, Error>.Continuation? = sync {
